@@ -66,7 +66,7 @@ subroutine compute_rk_Jac_rk_incr_coeff(this,drk_dc)
             )%compute_rk_mineral(this%activities(this%indices_aq_species(&
             this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),saturation,&
-            this%solid_chemistry%react_surfaces(i),this%solid_chemistry%temp,this%solid_chemistry%rxn_rate_kin(i))
+            this%solid_chemistry%react_surfaces(i),this%temp,this%solid_chemistry%rxn_rate_kin(i)) !> water temperature (this%temp)
     end do
     num_rk=0 !> we reinitialise counter for kinetic reactions
 !> We compute perturbed mineral kinetic reaction rates
@@ -83,7 +83,7 @@ subroutine compute_rk_Jac_rk_incr_coeff(this,drk_dc)
             call this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(i)%compute_rk_mineral(this%activities(&
                 this%indices_aq_species(this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
                 this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),saturation_pert,&
-                this%solid_chemistry%react_surfaces(i),this%solid_chemistry%temp,rk_pert(num_rk))
+                this%solid_chemistry%react_surfaces(i),this%temp,rk_pert(num_rk)) !> water temperature (this%temp)
             drk_dc(num_rk,this%indices_rk%cols(i)%col_1(j))=(rk_pert(num_rk)-this%rxn_rate_kin(num_rk))/&
                 this%solid_chemistry%reactive_zone%CV_params%eps
         !> chapuza

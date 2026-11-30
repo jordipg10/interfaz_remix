@@ -38,14 +38,19 @@ subroutine write_chemistry(this,dir,root,time_step,Lagr_flag,num_time)
     integer(kind=4), intent(in), optional :: num_time !> total number of time steps in the run (appended to output filename) [-]
     
     integer(kind=4) :: i,j,l,num_wat,num_ext !> loop indices and counters [-]
+    integer(kind=4) :: ib !> kinetic mineral saturation block: 1 = Omega = IAP/K, 2 = SI = log10(Omega) [-]
     integer(kind=4), allocatable :: wat_indices(:),tar_sol_indices(:) !> domain and external water indices [-]
     real(kind=8), allocatable :: sat_row(:) !> saturation index of one kinetic mineral in each target water (1 = equilibrium where never evaluated) [-]
     integer(kind=4) :: unit !> file unit number for main output [-]
     character(len=:), allocatable :: wma_tag !> WMA option tag for output filename (lumped/consistent) [-]
     character(len=:), allocatable :: tpt_tag !> transport approach tag for output filename (Euler/Lagr) [-]
     character(len=:), allocatable :: nt_tag !> number-of-time-steps tag for output filename [-]
+    character(len=:), allocatable :: mix_tag !> mixing-by-reactive-zones tag for output filename ('_rz_mix' when mix_by_zones_flag is set) [-]
     character(len=32) :: nt_buf !> scratch buffer for formatting the time-step count [-]
     logical :: mesh_too_large !> .true. if the mesh is too large to dump per-cell data to the text file [-]
+    integer(kind=4) :: nm_g,nexch_g !> number of minerals / exchange cations of the global chemical system (interface rates layout) [-]
+    logical :: use_intf_tot !> .true. if the interface totals of compute_eq_rxn_rates_intf are available (mixing per reactive zone) [-]
+    real(kind=8), allocatable :: re_intf(:) !> equilibrium reaction rates at one interface in the global layout (minerals then exchange cations) [1/T]
     integer(kind=4), parameter :: max_mesh_print = 200 !> per-cell concentrations/reaction rates are written to the text file only up to this many target waters; larger meshes go to the binary file [-]
     
     if (this%lump_flag .eqv. .true.) then !> select WMA option tag for filename
@@ -68,7 +73,12 @@ subroutine write_chemistry(this,dir,root,time_step,Lagr_flag,num_time)
     else
         nt_tag = '' !> number of time steps unspecified: omit tag
     end if
-    open(newunit=unit, file=dir//root//tpt_tag//wma_tag//nt_tag//'_chemistry.out', status='unknown', form='formatted')
+    if (this%mix_by_zones_flag) then !> mixing per reactive zone: tag the file
+        mix_tag = '_rz_mix'
+    else
+        mix_tag = '' !> direct mixing over all waters: no tag
+    end if
+    open(newunit=unit, file=dir//root//tpt_tag//wma_tag//nt_tag//'_chemistry'//mix_tag//'.out', status='unknown', form='formatted')
     !> For large meshes, the per-cell concentration/activity/reaction blocks bloat the text file;
     !> they are skipped here (a compact binary file written by write_mesh_bin holds them instead).
     mesh_too_large = this%num_target_waters > max_mesh_print
@@ -84,6 +94,11 @@ subroutine write_chemistry(this,dir,root,time_step,Lagr_flag,num_time)
         end if
     end if
     write(unit,"(/,2x,'rk average option:',I25)") this%rk_avg_opt !> write kinetic reaction averaging option flag
+    if (this%mix_by_zones_flag) then !> write mixing option label
+        write(unit,"(/,2x,'Mixing option:',7x,'Per reactive zone')")
+    else
+        write(unit,"(/,2x,'Mixing option:',7x,'Direct (all waters)')")
+    end if
     write(unit,"(/,2x,'Number of interfaces:',I25)") this%num_interfaces !> write number of solid-solid interfaces [-]
     write(unit,"(/,2x,'Aqueous species:'/)")  !> write aqueous species section header
     do i=1,this%chem_syst%aq_phase%num_species !> loop over all aqueous species
@@ -313,19 +328,26 @@ subroutine write_chemistry(this,dir,root,time_step,Lagr_flag,num_time)
             write(unit,"(10x,*(ES25.15))") this%init_cat_exch_zones(i)%activities(j) !> write initial surface complex activity [-]
         end do
     end do
-    if (.not. mesh_too_large .and. this%chem_syst%num_minerals_kin>0) then !> per-cell kinetic mineral saturation indices (skipped for large meshes like the other per-cell blocks)
-        write(unit,"(/,2x,'Kinetic mineral saturation indices (IAP/K):'/)")  !> write kinetic mineral saturation header
+    if (.not. mesh_too_large .and. this%chem_syst%num_minerals_kin>0) then !> per-cell kinetic mineral saturation (skipped for large meshes like the other per-cell blocks): Omega = IAP/K, then SI = log10(Omega)
         allocate(sat_row(this%num_target_waters))
-        do i=1,this%chem_syst%num_minerals_kin !> loop over the kinetic minerals of the chemical system (they come first in chem_syst%minerals; the equilibrium-mineral entries of the saturation array are not written)
-            do j=1,this%num_target_waters
-                sat_row(j)=1d0 !> default: saturation never evaluated for this water/mineral (equilibrium, the attribute's initial value)
-                if (allocated(this%waters(this%tar_wat_indices(j))%saturation_mins)) then
-                    if (i<=size(this%waters(this%tar_wat_indices(j))%saturation_mins)) then
-                        sat_row(j)=this%waters(this%tar_wat_indices(j))%saturation_mins(i)
+        do ib=1,2
+            if (ib==1) then
+                write(unit,"(/,2x,'Kinetic mineral saturation indices (IAP/K):'/)")  !> write kinetic mineral saturation ratio header
+            else
+                write(unit,"(/,2x,'Kinetic mineral saturation indices SI = log10(IAP/K):'/)")  !> write kinetic mineral saturation index header
+            end if
+            do i=1,this%chem_syst%num_minerals_kin !> loop over the kinetic minerals of the chemical system (they come first in chem_syst%minerals; the equilibrium-mineral entries of the saturation array are not written)
+                do j=1,this%num_target_waters
+                    sat_row(j)=1d0 !> default: saturation never evaluated for this water/mineral (equilibrium, the attribute's initial value)
+                    if (allocated(this%waters(this%tar_wat_indices(j))%saturation_mins)) then
+                        if (i<=size(this%waters(this%tar_wat_indices(j))%saturation_mins)) then
+                            sat_row(j)=this%waters(this%tar_wat_indices(j))%saturation_mins(i)
+                        end if
                     end if
-                end if
+                end do
+                if (ib==2) sat_row=log10(sat_row) !> SI = log10(Omega): 0 = equilibrium, <0 undersaturated, >0 supersaturated [-]
+                write(unit,"(10x,A15,*(ES15.5))") this%chem_syst%minerals(i)%name, sat_row !> write mineral name and Omega (ib=1) or SI (ib=2) per target water [-]
             end do
-            write(unit,"(10x,A15,*(ES15.5))") this%chem_syst%minerals(i)%name, sat_row !> write mineral name and saturation index Omega per target water [-]
         end do
         deallocate(sat_row)
     end if
@@ -556,5 +578,57 @@ subroutine write_chemistry(this,dir,root,time_step,Lagr_flag,num_time)
             !deallocate(wat_indices,tar_sol_indices) !> deallocate index arrays
         end if
     end do
+    !> --- Equilibrium reaction rates at the solid-solid interfaces ---
+    !> One row per interface target solid (ind_interfaces); columns = GLOBAL chem_syst minerals (matched by name)
+    !> then the exchange cations, i.e. the layout of eq_rxn_rates_intf. With mixing per reactive zone the totals
+    !> computed by compute_eq_rxn_rates_intf (own rates + neighbouring within-zone sub-mixtures) are written;
+    !> with direct mixing no sub-mixture exists and the interface rates are the own rates of its target solid.
+    if (this%num_interfaces>0 .and. allocated(this%ind_interfaces)) then
+        nm_g = this%chem_syst%num_minerals
+        nexch_g = this%chem_syst%cat_exch_zone%num_exch_cats
+        use_intf_tot = this%mix_by_zones_flag .and. allocated(this%eq_rxn_rates_intf)
+        if (use_intf_tot) then
+            write(unit,"(/,2x,'Equilibrium reaction rates at the interfaces (own target solid + neighbouring within-zone sub-mixtures):'/)")
+        else
+            write(unit,"(/,2x,'Equilibrium reaction rates at the interfaces (direct mixing: own target solid rates):'/)")
+        end if
+        write(unit,"(10x,A15)", advance='no') 'Target solid'
+        do j=1,nm_g
+            write(unit,"(A15)", advance='no') trim(this%chem_syst%minerals(j)%name)
+        end do
+        do j=1,nexch_g
+            write(unit,"(A15)", advance='no') trim(this%chem_syst%cat_exch_zone%surf_compl(1+j)%name)
+        end do
+        write(unit,*)
+        allocate(re_intf(nm_g+nexch_g))
+        do i=1,this%num_interfaces
+            re_intf = 0d0
+            if (use_intf_tot) then
+                re_intf(1:min(nm_g+nexch_g,size(this%eq_rxn_rates_intf,1))) = &
+                    this%eq_rxn_rates_intf(1:min(nm_g+nexch_g,size(this%eq_rxn_rates_intf,1)),i)
+            else
+                associate(sc => this%target_solids(this%ind_interfaces(i)), &
+                          rz => this%target_solids(this%ind_interfaces(i))%reactive_zone)
+                if (allocated(sc%rxn_rate_eq)) then
+                    do j=1,rz%num_minerals !> minerals of the zone -> global column by name
+                        if (j>size(sc%rxn_rate_eq)) exit
+                        do l=1,nm_g
+                            if (trim(this%chem_syst%minerals(l)%name)==trim(rz%chem_syst%minerals(rz%ind_mins_chem_syst(j))%name)) then
+                                re_intf(l) = re_intf(l) + sc%rxn_rate_eq(j)
+                                exit
+                            end if
+                        end do
+                    end do
+                    do j=1,rz%cat_exch_zone%num_exch_cats !> exchange cations follow the minerals
+                        if (rz%num_minerals+j>size(sc%rxn_rate_eq) .or. j>nexch_g) exit
+                        re_intf(nm_g+j) = sc%rxn_rate_eq(rz%num_minerals+j)
+                    end do
+                end if
+                end associate
+            end if
+            write(unit,"(10x,I15,*(ES15.5))") this%ind_interfaces(i), (re_intf(j), j=1,nm_g+nexch_g)
+        end do
+        deallocate(re_intf)
+    end if
     close(unit)
 end subroutine write_chemistry

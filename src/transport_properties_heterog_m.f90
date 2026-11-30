@@ -89,6 +89,7 @@ module transport_properties_heterog_m
     !>   - compute_flux_lin: Linear flux from source term
     !>   - compute_flux_nonlin: Polynomial flux profile
     !>   - compute_flux_rad: Radial flux (cylindrical geometry)
+    !>   - compute_source_term_rad: Source/sink term of radial flow, dq/dr = -Q/(2πbr²)
     !>   - compute_source_term: Source from flux divergence
     !>   - are_props_homog: Check spatial homogeneity
     !>   - allocate_flux: Allocate flux arrays
@@ -108,6 +109,7 @@ module transport_properties_heterog_m
         procedure :: compute_flux_lin            !< Linear flux profile
         procedure :: compute_flux_nonlin         !< Polynomial flux profile
         procedure :: compute_flux_rad            !< Radial flux
+        procedure :: compute_source_term_rad     !< Radial source/sink term dq/dr = -Q/(2πbr²)
         procedure :: compute_source_term         !< Source from ∂q/∂x
         procedure :: allocate_tpt_props=>allocate_tpt_props_1D               !< Allocate flux arrays
     end type
@@ -233,7 +235,8 @@ module transport_properties_heterog_m
         !>
         !>   Source Term (Line 1):
         !>   - TRUE value: Constant source = value, sets source_term_order=0
-        !>   - FALSE: Heterogeneous (sets homog_flag=FALSE)
+        !>   - FALSE: Heterogeneous (sets homog_flag=FALSE, source_term=0 and source_term_order=0).
+        !>     On radial meshes the initialise routines then fill it with compute_source_term_rad
         !>
         !>   Porosity (Line 2):
         !>   - TRUE value: Constant porosity = value
@@ -297,6 +300,8 @@ module transport_properties_heterog_m
                         this%source_term_order = 0                      !< Order 0 = constant in space
                     else                                                !< Case: heterogeneous source term
                         call this%set_homog_flag(.false.)               !< Properties are heterogeneous
+                        this%source_term = 0d0                          !< Computed later (e.g. compute_source_term_rad for radial meshes)
+                        this%source_term_order = 0                      !< Order 0 so the initialise routines compute flux and source term from geometry
                     end if
                     
                     !> === Read porosity (Line 2) ===
@@ -730,6 +735,44 @@ module transport_properties_heterog_m
             end do
         end subroutine
 
+        !> \brief Compute source/sink term of radial flow from the divergence of the radial flux
+        !> \param[in,out] this Transport properties object to update
+        !> \param[in]     mesh Radial mesh discretization object
+        !> \param[in]     Q    Volumetric flow rate [L³/T]
+        !> \details 
+        !>   In the 1D Cartesian framework of the code, water mass balance reads r = dq/dx.
+        !>   For radial flow q(r) = Q/(2πrb), so the apparent source/sink term is
+        !>   \f[
+        !>     r(r) = \frac{dq}{dr} = -\frac{Q}{2\pi b r^2}
+        !>   \f]
+        !>   evaluated at the cell centre r_{i-1/2} = r_{i-1} + Δr_i/2 (same point as flux_cent(i)).
+        !>   
+        !>   For Q>0 (injection) the term is negative, so set_source_term_flag treats it as a
+        !>   discharge: it does not enter the diagonal of the transition matrix, which keeps the
+        !>   non-conservative radial advection -q*dc/dr and the zero row sums of T.
+        !>
+        !>   Must be called after compute_flux_rad, since both share the same geometry.
+        subroutine compute_source_term_rad(this,mesh,Q)
+            implicit none
+            class(tpt_props_heterog_1D_c) :: this                  !< Transport properties object (modified)
+            class(spatial_discr_rad_c), intent(in) :: mesh      !< Radial mesh discretization
+            real(kind=8), intent(in) :: Q                       !< Volumetric flow rate [L³/T]
+            
+            integer(kind=4) :: i                                !< Loop index
+            real(kind=8) :: r_i,r_c                             !< Inner edge and centre radii of current cell [L]
+            real(kind=8), parameter :: pi=4d0*atan(1d0)        !< π constant [-]
+
+            if (.not. allocated(this%source_term)) then
+                allocate(this%source_term(mesh%Num_targets-mesh%targets_flag))
+            end if
+            r_i=mesh%r_min                                      !< Initialize at inner radius
+            do i=1,mesh%Num_targets-mesh%targets_flag         !< Loop over radial cells
+                r_c=r_i+mesh%Delta_r(i)/2d0                     !< Cell centre radius
+                this%source_term(i)=-Q/(2d0*pi*mesh%targets(i)%thickness*r_c**2)  !< r_i = dq/dr at cell centre [1/T]
+                r_i=r_i+mesh%Delta_r(i)                         !< Update radial position: r_{i} = r_{i-1} + Δr_i
+            end do
+        end subroutine
+
         !> \brief Compute hydrodynamic dispersion coefficient (mechanical + molecular)
         !> \param[in,out] this   Transport properties object to update
         !> \details 
@@ -925,6 +968,11 @@ module transport_properties_heterog_m
                     q_mag = sqrt(qx**2 + qy**2)
                     D_mol = 0d0
                     if (has_mol) D_mol = this%porosity((j-1)*Nx + i) * this%diff_cent((j-1)*Nx + i)  !< phi*D_m
+                    !> Scalar flow-direction dispersion alpha_L*|q| + phi*D_m at the cell centre (same
+                    !> definition as the 1D scalar): used by the Peclet/beta stability checks
+                    !> (compute_stab_params_tpt_2D). disp_cent is allocated by allocate_tpt_props but
+                    !> compute_dispersion_1D is not called in 2D, so it must be filled here.
+                    if (allocated(this%disp_cent)) this%disp_cent((j-1)*Nx + i) = this%long_dispersivity*q_mag + D_mol
                     if (q_mag > 0d0) then
                         this%disp_tensor_cent(i,j,1) = this%long_dispersivity   * qx**2 / q_mag &
                                                      + this%transv_dispersivity * qy**2 / q_mag + D_mol
@@ -1024,19 +1072,24 @@ module transport_properties_heterog_m
                             "the inflow discharge is already read via BCs_1D_c%read_caudal_inf"
                     end if
                     !> === Dispersivities (alpha_L, alpha_T) and molecular diffusion D_m ===
-                    !> The dispersivities line MUST provide three values: the longitudinal
-                    !> dispersivity alpha_L, the transverse dispersivity alpha_T and the molecular
-                    !> diffusion coefficient D_m. The line is parsed from a buffer with any trailing
-                    !> comment stripped, so a '!' annotation after the values is allowed, but all three
-                    !> values are required (D_m is not optional).
+                    !> Two lines: the first provides the longitudinal dispersivity alpha_L and the
+                    !> transverse dispersivity alpha_T, the second the molecular diffusion
+                    !> coefficient D_m. Each line is parsed from a buffer with any trailing comment
+                    !> stripped, so a '!' annotation after the values is allowed.
                     read(1,'(A)') label
                     ipos = index(label, '!')
                     if (ipos > 0) label(ipos:) = ' '   !< drop trailing comment before list-directed parse
-                    read(label,*,iostat=ios) alpha_L, alpha_T, D_m
+                    read(label,*,iostat=ios) alpha_L, alpha_T
                     if (ios /= 0) &
-                        error stop "Error: dispersivities line must provide alpha_L, alpha_T and D_m"
+                        error stop "Error: dispersivities line must provide alpha_L and alpha_T"
                     if (alpha_L < 0d0 .or. alpha_T < 0d0) &
                         error stop "Error: dispersivities must be non-negative"
+                    read(1,'(A)') label
+                    ipos = index(label, '!')
+                    if (ipos > 0) label(ipos:) = ' '   !< drop trailing comment before list-directed parse
+                    read(label,*,iostat=ios) D_m
+                    if (ios /= 0) &
+                        error stop "Error: molecular diffusion line must provide D_m"
                     if (D_m < 0d0) error stop "Error: molecular diffusion coefficient must be non-negative"
                     this%long_dispersivity   = alpha_L
                     this%transv_dispersivity = alpha_T

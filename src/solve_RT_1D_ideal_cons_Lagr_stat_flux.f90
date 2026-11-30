@@ -77,6 +77,17 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
     character(len=:), allocatable :: cpu_root     !< root + transport/WMA tags for the CPU profiling filename
     real(kind=8) :: cpu_total_t0, cpu_total_t1, cpu_total_elapsed
     real(kind=8) :: cpu_prof_t0, cpu_prof_t1
+    real(kind=8) :: cpu_step_t0, cpu_step_t1 !< CPU time markers for one iteration of the time loop [s]
+    real(kind=8) :: cpu_step               !< CPU time of the current time step [s]
+    real(kind=8) :: cpu_loop_total         !< Accumulated CPU time of the time loop (sum over time steps) [s]
+    real(kind=8) :: cpu_step_min           !< Minimum CPU time of a single time step [s]
+    real(kind=8) :: cpu_step_max           !< Maximum CPU time of a single time step [s]
+    real(kind=8) :: cpu_mix_step0          !< cpu_mix_total at the start of the current time step [s]
+    real(kind=8) :: cpu_solver_step0       !< cpu_solver_total at the start of the current time step [s]
+    real(kind=8) :: cpu_mix_step_min       !< Minimum conservative-mixing CPU time in a single time step [s]
+    real(kind=8) :: cpu_mix_step_max       !< Maximum conservative-mixing CPU time in a single time step [s]
+    real(kind=8) :: cpu_solver_step_min    !< Minimum reactive-mixing CPU time in a single time step [s]
+    real(kind=8) :: cpu_solver_step_max    !< Maximum reactive-mixing CPU time in a single time step [s]
     real(kind=8) :: cpu_update_old_total, cpu_displace_total, cpu_mix_total
     real(kind=8) :: cpu_data_prep_total, cpu_getters_total, cpu_solver_total
     real(kind=8) :: cpu_derived_total, cpu_eq_rates_total, cpu_solid_gas_total
@@ -104,7 +115,11 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
             else
                 rtag = '_Lagr_consistent'
             end if
-            open(newunit=out_unit, file=dir//trim(root)//rtag//'_output.out', form="formatted", access="sequential", status="unknown")
+            !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+            out_unit = -1
+            if (this%chemistry%chem_out_options%num_vars>0) then
+                open(newunit=out_unit, file=dir//trim(root)//rtag//'_output.out', form="formatted", access="sequential", status="unknown")
+            end if
         end block
 
         !--- Solver selection based on chemical system type ---
@@ -223,6 +238,9 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
         cpu_data_prep_total = 0d0;  cpu_getters_total = 0d0;  cpu_solver_total = 0d0
         cpu_derived_total = 0d0;    cpu_eq_rates_total = 0d0; cpu_solid_gas_total = 0d0
         cpu_output_total = 0d0;     cpu_snapshot_total = 0d0
+        cpu_loop_total = 0d0;       cpu_step_min = huge(1d0);   cpu_step_max = 0d0
+        cpu_mix_step_min = huge(1d0);    cpu_mix_step_max = 0d0
+        cpu_solver_step_min = huge(1d0); cpu_solver_step_max = 0d0
         num_profiled_steps = this%transport%time_discr%Num_time  !< every step is profiled (no sampling/scaling)
         open(newunit=iunit_cpu, file=dir//cpu_root//'_cpu_profile.out', status='replace', action='write')
 
@@ -249,6 +267,9 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
         !====================================================================
         sim_num_time_steps = this%transport%time_discr%Num_time ! total number of time steps (gates the speciation failure prints)
         do k = 1, this%transport%time_discr%Num_time
+            call cpu_time(cpu_step_t0) ! CPU time of this time step
+            cpu_mix_step0 = cpu_mix_total
+            cpu_solver_step0 = cpu_solver_total
             within_zone_dbg_step = k   ! [ZONE-DBG] current step for the zone-mixing trace
             Delta_t = this%transport%time_discr%get_Delta_t(k)
             time = time + Delta_t
@@ -423,14 +444,9 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
             end do ! target waters
             ! Domain-integrated mass balance for this time step (per variable-activity species)
             call this%chemistry%write_react_mix_mass_bal_dom(idx_ref,time,n_v_ref,mb_lhs,mb_transp,mb_react)
-            !> Sum equilibrium reaction rates at interfaces if mix_by_zones_flag is set
+            !> Total equilibrium reaction rates at the interfaces (own + neighbouring sub-mixtures) if mix_by_zones_flag is set
             if (this%chemistry%mix_by_zones_flag) then
-                do i=1,num_non_can_vec
-                    !print '(A,I0)', "[SUMEQ-DBG] Summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                    call this%target_waters(ind_non_can_vec(i))%aq_chem%sum_eq_rxn_rates(this%chemistry%zone_waters(&
-                        ind_non_can_vec(i),:))
-                    !print '(A,I0)', "[SUMEQ-DBG] Finished summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                end do
+                call this%chemistry%compute_eq_rxn_rates_intf()
             end if
             if (k == this%chemistry%chem_out_options%time_steps(kk)) then
                 call cpu_time(cpu_prof_t0)
@@ -439,11 +455,21 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
                 call cpu_time(cpu_prof_t1)
                 cpu_output_total = cpu_output_total + (cpu_prof_t1 - cpu_prof_t0)
             end if
+            ! CPU time of this time step (total, min and max over the time loop)
+            call cpu_time(cpu_step_t1)
+            cpu_step = cpu_step_t1 - cpu_step_t0
+            cpu_loop_total = cpu_loop_total + cpu_step
+            if (cpu_step < cpu_step_min) cpu_step_min = cpu_step
+            if (cpu_step > cpu_step_max) cpu_step_max = cpu_step
+            cpu_mix_step_min = min(cpu_mix_step_min, cpu_mix_total - cpu_mix_step0)
+            cpu_mix_step_max = max(cpu_mix_step_max, cpu_mix_total - cpu_mix_step0)
+            cpu_solver_step_min = min(cpu_solver_step_min, cpu_solver_total - cpu_solver_step0)
+            cpu_solver_step_max = max(cpu_solver_step_max, cpu_solver_total - cpu_solver_step0)
         end do ! time loop
 
         if (allocated(c_hat)) deallocate(c_hat, conc_comp, r_tilde)
         if (allocated(c_hat_old)) deallocate(c_hat_old)
-        close(out_unit)
+        if (out_unit /= -1) close(out_unit)
         close(iunit_celldbg)
         if (within_zone_dbg_unit/=-1) then       ! [ZONE-DBG] close the zone-mixing trace file
             close(within_zone_dbg_unit)
@@ -463,6 +489,8 @@ subroutine solve_RT_ideal_cons_Lagr_stat_flux_1D(this, dir, root)
             cpu_data_prep_total, cpu_mix_total, cpu_getters_total, &
             cpu_solver_total, cpu_derived_total, cpu_eq_rates_total, &
             cpu_solid_gas_total, cpu_output_total, cpu_snapshot_total, &
+            cpu_loop_total, cpu_step_min, cpu_step_max, &
+            cpu_mix_step_min, cpu_mix_step_max, cpu_solver_step_min, cpu_solver_step_max, &
             dir, cpu_root, 'solve_RT_ideal_cons_Lagr_stat_flux_1D')
     end select
 

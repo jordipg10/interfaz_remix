@@ -1,4 +1,4 @@
-!> \file main_REMIX_bis.f90
+!> \file main_REMIX.f90
 !> \brief Main program entry point for REMIX reactive transport simulator (file-driven configuration)
 !> \details This is an alternative driver program for the REMIX (Reactive Transport Code) simulator.
 !> It is identical to main_REMIX.f90 except for the configuration section: instead of hard-coding the
@@ -45,7 +45,29 @@ program main                                                          !< Main pr
     use chemistry_m, only: chemistry_c                           !< Import chemistry class containing chemical system, waters, and solver methods
     use spatial_discr_2D_m, only: mesh_2D_Euler_homog_c          !< Import 2D homogeneous Eulerian mesh type for downstream water index computation
     use time_discr_m, only: time_discr_homog_c                   !< Import homogeneous time discretisation for WMA reading
+    use iso_c_binding, only: c_int, c_ptr, c_char, c_null_char   !< C interoperability for the C runtime locale call
     implicit none                                                                !< Require explicit declaration of all variables (Fortran safety feature to prevent undeclared variable bugs)
+!> @name C runtime locale
+!> @brief Workaround for libgfortran (MinGW/UCRT build): it protects formatted transfers by switching the C runtime
+!>        numeric locale to "C" and restoring it afterwards, but the restore leaves the user's regional locale and the
+!>        save/restore bookkeeping is lost after the first UNFORMATTED transfer, after which formatted reads run in the
+!>        user's locale. With a comma decimal separator (e.g. Spanish) list-directed reads of values such as '0.0761'
+!>        then silently yield 0 (verified: 'cl-' 0.0761 read as 0 -> NaN in the speciation). Hence, at program start,
+!>        a dummy unformatted transfer is done first and the numeric locale is then forced to "C": libgfortran no
+!>        longer touches it afterwards, so every later read uses the '.' decimal separator.
+!> @{
+    interface
+        function c_setlocale(category,locale) bind(C,name='setlocale') result(p) !< C runtime setlocale(category, locale)
+            import :: c_int, c_ptr, c_char
+            integer(c_int), value :: category                                    !< locale category (LC_NUMERIC = 4 on the Windows C runtime)
+            character(kind=c_char), dimension(*) :: locale                      !< locale name ("C")
+            type(c_ptr) :: p                                                     !< resulting locale name (unused)
+        end function
+    end interface
+    integer(c_int), parameter :: LC_NUMERIC_WIN = 4_c_int                      !< LC_NUMERIC category on the Windows C runtime
+    type(c_ptr) :: loc_ptr                                                     !< return value of setlocale (unused)
+    integer(kind=4) :: unit_scratch                                            !< unit of the scratch file used for the dummy unformatted transfer [-]
+!> @}
 !> @name Polymorphic Objects
 !> @brief Allocated at runtime based on problem dimensionality (1D or 2D)
 !> @{
@@ -62,7 +84,7 @@ program main                                                          !< Main pr
     integer(kind=4) :: int_method_chem                                          !< Time integration method for chemistry: 1=Euler explicit (EE), 2=Euler implicit (EI) [-]
     logical :: is_2D                                                            !< Flag for 2D problems: .true. if problem is 2D (Paulina cases), .false. for 1D problems [-]
     logical :: stat_flag                                                        !< Stationary flow flag: .true. if velocity field is constant in time, .false. for transient flow [-]
-    logical :: apply_time_scaling                                               !< User flag: .true. to apply explicit time scaling to kinetic mineral reaction rates, .false. to disable [-]
+    logical :: apply_time_scaling                                               !< Flag read from *_comp_opts.dat: .true. to apply explicit time scaling to kinetic mineral reaction rates, .false. to disable [-]
     integer(kind=4) :: i_min                                                    !< Loop counter over kinetic mineral reactions for time-scaling configuration [-]
 !> @}
 
@@ -88,11 +110,16 @@ program main                                                          !< Main pr
     character(len=256) :: input_file                                            !< Name of the configuration input file [string]
     character(len=256) :: input_dir                                             !< Directory containing the configuration input file [string]
     character(len=512) :: input_path                                            !< Full path to the configuration input file [string]
+    character(len=8) :: tpt_tag                                                 !< Transport-method tag ('_Lagr' or '_Euler') for mixing ratios output filenames [string]
 !> @}
 !****************************************************************************************************************************
 !> @section config_section Configuration Section
 !> @brief Read the configuration (dir_DB, dir_pb, root, mesh_type, is_2D) from an input file
 !> @{
+    open(newunit=unit_scratch, status='scratch', form='unformatted', access='stream') !< Dummy unformatted transfer: disables libgfortran's per-transfer locale switching (see C runtime locale above) [-]
+    write(unit_scratch) 0_4                                                    !< (the transfer itself; the value is irrelevant) [-]
+    close(unit_scratch)                                                        !< Remove the scratch file [-]
+    loc_ptr = c_setlocale(LC_NUMERIC_WIN, 'C'//c_null_char)                   !< Force the C numeric locale ('.' decimal separator) for the whole run, before any input is read [-]
     input_file = 'main_REMIX_input.dat'                                        !< Default name of the configuration input file [string]
     call get_command_argument(1, input_dir, arg_len, arg_status)              !< Read the input-file directory from the first command-line argument [-]
     if (arg_status /= 0 .or. arg_len == 0) then                                !< Check that a directory argument was actually supplied
@@ -148,22 +175,33 @@ program main                                                          !< Main pr
         end select                                                             !< End of type-specific transport allocation block
         call my_tpt%compute_mixing_ratios_Delta_t_homog()                      !< Compute mixing ratios matrices (lambdas) from transport discretisation for homogeneous time step [-]
         if (my_tpt%Lagr_flag) then                                             !< Lagrangian transport: use '_Lagr' tag in the mixing ratios filenames [-]
-            call my_tpt%write_mixing_ratios_conc_rows(dir_pb_trim//root_trim//'_Lagr_mixing_ratios_conc.out') !< Dense concentration mixing ratios by rows: col 1=inflow, cols 2..N+1=domain, col N+2=outflow [-]
-            call my_tpt%write_mixing_ratios_R_rows(dir_pb_trim//root_trim//'_Lagr_mixing_ratios_R.out')       !< Dense reaction mixing ratios by rows (row i of A^{-1} over the N domain targets) [-]
+            tpt_tag='_Lagr'                                                    !< Transport-method tag used in the mixing ratios filenames [-]
         else                                                                   !< Eulerian transport: use '_Euler' tag in the mixing ratios filenames [-]
-            call my_tpt%write_mixing_ratios_conc_rows(dir_pb_trim//root_trim//'_Euler_mixing_ratios_conc.out') !< Dense concentration mixing ratios by rows: col 1=inflow, cols 2..N+1=domain, col N+2=outflow [-]
-            call my_tpt%write_mixing_ratios_R_rows(dir_pb_trim//root_trim//'_Euler_mixing_ratios_R.out')       !< Dense reaction mixing ratios by rows (row i of A^{-1} over the N domain targets) [-]
+            tpt_tag='_Euler'                                                   !< Transport-method tag used in the mixing ratios filenames [-]
         end if                                                                 !< End of transport-type filename tag selection [-]
+        if (my_tpt%spatial_discr%Num_targets>200) then                         !< Large mesh: text output of dense N x N mixing ratios is too slow, write binary only [-]
+            call my_tpt%write_mixing_ratios_conc_bin(dir_pb_trim//root_trim//trim(tpt_tag)//'_mixing_ratios_conc.bin') !< Binary stream: int32 N, int32 N+2, then N rows of N+2 real64 (inflow, domain 1..N, outflow) [-]
+            call my_tpt%write_mixing_ratios_R_bin(dir_pb_trim//root_trim//trim(tpt_tag)//'_mixing_ratios_R.bin')       !< Binary stream: int32 N, int32 N, then N rows of N real64 (row i of A^{-1}) [-]
+        else                                                                   !< Small mesh: write human-readable text files [-]
+            call my_tpt%write_mixing_ratios_conc_rows(dir_pb_trim//root_trim//trim(tpt_tag)//'_mixing_ratios_conc.out') !< Dense concentration mixing ratios by rows: col 1=inflow, cols 2..N+1=domain, col N+2=outflow (an all-zero inflow/outflow column is not written) [-]
+            call my_tpt%write_mixing_ratios_R_rows(dir_pb_trim//root_trim//trim(tpt_tag)//'_mixing_ratios_R.out')       !< Dense reaction mixing ratios by rows (row i of A^{-1} over the N domain targets) [-]
+        end if                                                                 !< End of text/binary mixing ratios output selection [-]
         call my_RT%set_transport_trans(my_tpt)                                 !< Copy transport object into reactive transport object (sets my_RT%transport from my_tpt) [-]
         !call my_RT%set_int_method_chem_reacts()                               !< Set chemistry integration method to 2 (Euler Implicit) — only implemented option [-]
     else if (option_lambdas.eq.1) then                                         !< Check if mixing ratios should be read from precomputed file (option_lambdas=1)
-        call my_RT%set_transport_trans(my_tpt)                                 !< Copy transport object into reactive transport object before reading transport data [-]
-        call time_discr_WMA%read_time_discr_WMA(dir_pb_trim,root_trim,int_method_chem) !< Read WMA time discretisation from file [-]
-        select type (rt => my_RT)                                              !< Polymorphic dispatch: select concrete RT type for 1D-specific read operation
-        type is (RT_1D_transient_c)                                            !< Match 1D transient reactive transport type
-            call rt%transport%set_time_discr(time_discr_WMA)                   !< Assign WMA time discretisation to transport object [-]
-            call rt%transport%read_transport_data_WMA(dir_pb_trim,root_trim)   !< Read precomputed WMA (Water Mixing Approach) transport data: mixing ratios, indices from file [-]
+        select type (tpt => my_tpt)                                            !< Polymorphic dispatch: reading the mixing ratios from file is 1D-specific
+        type is (transport_1D_transient_c)                                     !< Match 1D transient transport type
+            call tpt%initialise_PDE(dir_pb_trim,root_trim,mesh_type)           !< Initialise PDE as in option 0: spatial discretisation, BCs, time discretisation and transport properties are needed by the chemistry initialisation and the output [-]
+            call time_discr_WMA%read_time_discr_WMA(dir_pb_trim,root_trim,int_method_chem) !< Read WMA time discretisation from file [-]
+            if (.not. tpt%tpt_props_heterog%stat_flag) then                    !< The mixing ratios read from file are constant in time
+                error stop "option_lambdas = 1 requires a stationary flux (transient flag .false. in _tpt_props.dat)" !< Terminate: the transient-flux solvers recompute the mixing ratios from the transport matrices [-]
+            end if                                                             !< End of stationary flux check
+            call tpt%set_time_discr(time_discr_WMA)                            !< WMA time discretisation replaces the one read from _discr_time.dat [-]
+            call tpt%read_transport_data_WMA(dir_pb_trim,root_trim)            !< Read precomputed WMA (Water Mixing Approach) mixing ratios and mixing water indices from file (instead of computing them from the transport matrices) [-]
+        class default                                                          !< No match: 2D transport
+            error stop "option_lambdas = 1 (read mixing ratios from file) is only implemented for 1D problems" !< Terminate: read_transport_data_WMA is 1D-only [-]
         end select                                                             !< End of type-specific transport data reading block
+        call my_RT%set_transport_trans(my_tpt)                                 !< Copy the initialised transport object into the reactive transport object (sets my_RT%transport from my_tpt) [-]
     else                                                                       !< Invalid mixing ratios option: neither 0 (compute) nor 1 (read from file)
         error stop "This option is not implemented yet"                        !< Terminate program with error if mixing ratios option is unrecognised [-]
     end if                                                                     !< End of mixing ratios computation/reading block
@@ -178,7 +216,7 @@ program main                                                          !< Main pr
 !> @section chemistry_init Chemistry Initialization Section
 !> @brief Read chemical system definition, set reaction parameters, and initialise target waters
     call my_RT%chemistry%read_chemistry(root_trim,dir_pb_trim,dir_DB_trim)     !< Read complete chemistry setup: chemical system (species, reactions, stoichiometry), thermodynamic database, initial/boundary waters, output options [-]
-    apply_time_scaling=.false.                                                  !< Set time-scaling flag — USER MUST MODIFY THIS VALUE TO ENABLE/DISABLE EXPLICIT TIME SCALING OF MINERAL REACTION RATES [-]
+    apply_time_scaling=my_RT%chemistry%time_scaling_flag                        !< Time-scaling flag read from *_comp_opts.dat (6th entry) [-]
     do i_min=1,my_RT%chemistry%chem_syst%num_minerals_kin                       !< Loop over all kinetic mineral reactions in the chemical system
         call my_RT%chemistry%chem_syst%min_kin_reacts(i_min)%set_time_scaling(apply_time_scaling) !< Configure explicit time-scaling flag for each kinetic mineral reaction [-]
     end do                                                                      !< End of time-scaling configuration loop
@@ -186,7 +224,7 @@ program main                                                          !< Main pr
     select type (rt => my_RT)                                                  !< Polymorphic dispatch: select concrete RT type for dimension-specific chemistry initialisation
     type is (RT_1D_transient_c)                                                !< Match 1D transient reactive transport type
         call rt%chemistry%set_target_solids_mesh(rt%transport%spatial_discr)   !< Assign mineral assemblages (solid chemistry) to spatial mesh cells based on reactive zone mapping [-]
-        call rt%set_target_waters(rt%transport%spatial_discr,rt%transport%Lagr_flag,rt%transport%BCs%labels,dir_pb_trim,root_trim) !< Initialise target waters at each mesh cell: set initial concentrations, link to reactive zones, configure BCs [-]
+        call rt%set_target_waters(rt%transport%spatial_discr,rt%transport%Lagr_flag,rt%transport%BCs%labels,rt%transport%tpt_props_heterog%porosity,dir_pb_trim,root_trim) !< Initialise target waters at each mesh cell: set initial concentrations, link to reactive zones, configure BCs, set pore/solid volumes [-]
         if (rt%transport%Lagr_flag) then                                       !< Check if Lagrangian transport is active (particle tracking requires upstream/downstream indices)
             block                                                              !< Begin local scope block for temporary array allocation (Fortran 2008 feature)
                 real(kind=8), allocatable :: vy_zero(:)                        !< Temporary array for zero y-velocity component (1D has no transverse velocity) [m/s]
@@ -200,7 +238,7 @@ program main                                                          !< Main pr
         end if                                                                 !< End of Lagrangian-specific upstream/downstream index computation for 1D
     type is (RT_2D_transient_c)                                                !< Match 2D transient reactive transport type
         call rt%chemistry%set_target_solids_mesh(rt%transport%spatial_discr)   !< Assign mineral assemblages (solid chemistry) to 2D spatial mesh cells based on reactive zone mapping [-]
-        call rt%set_target_waters(rt%transport%spatial_discr,rt%transport%Lagr_flag,rt%transport%BCs%labels,dir_pb_trim,root_trim) !< Initialise target waters at each 2D mesh cell: set initial concentrations, link to reactive zones, configure BCs [-]
+        call rt%set_target_waters(rt%transport%spatial_discr,rt%transport%Lagr_flag,rt%transport%BCs%labels,rt%transport%tpt_props_heterog%porosity,dir_pb_trim,root_trim) !< Initialise target waters at each 2D mesh cell: set initial concentrations, link to reactive zones, configure BCs [-]
         call rt%remap_mix_indices()                                            !< Remap transport-local water indices to global chemistry water indices for 2D [-]
         if (rt%transport%Lagr_flag) then                                       !< Check if Lagrangian transport is active in 2D (particle tracking requires upstream/downstream indices)
             select type (mesh => rt%transport%spatial_discr)                   !< Polymorphic dispatch on spatial discretisation to access 2D mesh-specific data (number of cells in x)
@@ -212,7 +250,7 @@ program main                                                          !< Main pr
             class default                                                      !< No match: unsupported 2D mesh type encountered
                 error stop "Unsupported 2D mesh type for downstream water indices" !< Terminate with error if mesh type is not mesh_2D_Euler_homog_c [-]
             end select                                                         !< End of 2D mesh type selection block
-            call rt%set_target_solids_time()                                   !< Set each target solid's Lagrangian travel time from the injection (left) boundary; required by kinetic rate time-scaling (time**(-m)) to avoid division by zero at time=0 [-]
+            call rt%set_target_solids_time()                                   !< Set each target solid's time for the kinetic rate time-scaling (time**(-m)): time it takes a water particle to reach the target solid from the leftmost boundary (non-zero, so no division by zero) [T]
         end if                                                                 !< End of Lagrangian-specific upstream/downstream index computation for 2D
     end select                                                                 !< End of dimension-specific chemistry initialisation block
     call my_RT%chemistry%write_u_init(dir_pb_trim,root_trim//'_u_init.out')    !< Write initial aqueous components and species (grouped by reactive zone) to root_u_init.out [-]
@@ -237,6 +275,8 @@ program main                                                          !< Main pr
                 call my_RT%solve_RT_ideal_cons_Lagr_stat_flux(dir_pb_trim,root_trim) !< Solve RT with: ideal speciation, consistent WMA, Lagrangian tracking, stationary flux [-]
             else if (my_RT%chemistry%act_coeffs_model>0 .and. (my_RT%chemistry%lump_flag .eqv. .true.)) then !< Check for non-ideal activity coefficients AND lumped mixing ratios
                 call my_RT%solve_RT_lump_Lagr_stat_flux(dir_pb_trim,root_trim) !< Solve RT with: non-ideal speciation, lumped WMA, Lagrangian tracking, stationary flux [-]
+            else if (my_RT%chemistry%act_coeffs_model>0 .and. (my_RT%chemistry%lump_flag .eqv. .false.)) then !< Check for non-ideal activity coefficients AND consistent (non-lumped) mixing ratios
+                call my_RT%solve_RT_cons_Lagr_stat_flux(dir_pb_trim,root_trim) !< Solve RT with: non-ideal speciation, consistent WMA, Lagrangian tracking, stationary flux [-]
             end if                                                             !< End of activity model / lumping flag selection for Lagrangian stationary flow
         else                                                                   !< Eulerian transport with stationary flow
             select type (rt => my_RT)                                          !< Polymorphic dispatch: select concrete RT type to access transport members for Eulerian solver

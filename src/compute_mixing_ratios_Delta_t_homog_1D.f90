@@ -347,7 +347,13 @@ subroutine compute_mixing_ratios_Delta_t_homog_1D(this)
     else !> Explicit Euler method (θ = 0)
 !> Step 8: Assign mixing ratios directly from X matrix for explicit methods
         !> Mixing ratios of reaction amounts is the identity matrix (targets mix only with themselves for reactions)
-        this%mix_conc_indices%cols(1)%col_1(1)=1+num_inf_ext_mix_rat !> First element: current water index for first target [-]
+        !> Layout of each column (same global water-index convention as the implicit branch):
+        !>   mixing_ratios_conc%cols(i)%col_1 = [self, neighbour(s), boundary water]   (dim = mixing ratios)
+        !>   mix_conc_indices%cols(i)%col_1   = [water indices of the above, num upstream, num downstream]   (dim+2)
+        !> Domain waters are 1..num_targets, the inflow boundary water is num_targets+num_inf_ext_mix_rat and the
+        !> outflow boundary water is num_targets+num_inf_ext_mix_rat+num_out_ext_mix_rat. The boundary ratio is the
+        !> theta-weighted Z term (reduces to Z_mat_prev for theta_t=0), as in the Crank-Nicolson branch.
+        this%mix_conc_indices%cols(1)%col_1(1)=1 !> First element: current water index for first target [-]
         if (this%BCs%labels(1).eq.1) then !> Check if inflow boundary condition is Dirichlet
 !> First target with Dirichlet inflow BC
             this%mixing_ratios_conc%cols(1)%col_1(1+num_inf_ext_mix_rat+num_rech_mix_rat)=this%Y_mat%diag(1) !> Mixing ratio from recharge (Y matrix diagonal) [-]
@@ -357,11 +363,15 @@ subroutine compute_mixing_ratios_Delta_t_homog_1D(this)
             this%mix_conc_indices%cols(1)%col_1(3)=this%spatial_discr%num_targets+num_inf_ext_mix_rat+num_out_ext_mix_rat+& !> Third element: total number of waters
                 num_rech_mix_rat !> (domain + boundary + recharge) [-]
         else !> Inflow BC is Neumann or Robin (non-Dirichlet)
-!> First target with non-Dirichlet inflow BC
-            this%mixing_ratios_conc%cols(1)%col_1=[this%X_mat%diag(1),this%X_mat%super(1)] !> Mixing ratios from current target and downstream neighbor (X diagonal and superdiagonal) [-]
+!> First target with non-Dirichlet inflow BC: [self, downstream neighbour, inflow boundary water]
+            this%mixing_ratios_conc%cols(1)%col_1(1)=this%X_mat%diag(1) !> Mixing ratio of current target (X diagonal) [-]
+            this%mixing_ratios_conc%cols(1)%col_1(2)=this%X_mat%super(1) !> Mixing ratio of downstream neighbour (X superdiagonal) [-]
+            this%mixing_ratios_conc%cols(1)%col_1(1+num_inf_ext_mix_rat+1)=this%time_discr%theta_t*this%Z_mat(1)+&
+                (1d0-this%time_discr%theta_t)*this%Z_mat_prev(1) !> Mixing ratio of inflow boundary water (Z term) [-]
             this%mix_conc_indices%cols(1)%col_1(2)=2 !> Second element: downstream water index (target 2) [-]
-            this%mix_conc_indices%cols(1)%col_1(3)=0 !> Third element: number of upstream waters (none for first target) [-]
-            this%mix_conc_indices%cols(1)%col_1(4)=1 !> Fourth element: number of downstream waters (one neighbor) [-]
+            this%mix_conc_indices%cols(1)%col_1(1+num_inf_ext_mix_rat+1)=this%spatial_discr%num_targets+num_inf_ext_mix_rat !> Third element: inflow boundary water index [-]
+            this%mix_conc_indices%cols(1)%col_1(this%mix_conc_indices%cols(1)%dim-1)=0 !> Number of upstream waters (none for first target) [-]
+            this%mix_conc_indices%cols(1)%col_1(this%mix_conc_indices%cols(1)%dim)=1 !> Number of downstream waters (one neighbour) [-]
         end if
         this%mixing_ratios_R%cols(1)%col_1=0d0 !> Explicit: reactions mix only with the target itself [-]
         this%mixing_ratios_R%cols(1)%col_1(1)=1d0 !> Mixing ratio of kinetic reaction rate in first target: identity (1.0) [-]
@@ -379,21 +389,51 @@ subroutine compute_mixing_ratios_Delta_t_homog_1D(this)
 !> Last target (explicit Euler)
         this%mixing_ratios_R%cols(this%mixing_ratios_conc%num_cols)%col_1=0d0 !> Explicit: reactions mix only with the target itself [-]
         this%mixing_ratios_R%cols(this%mixing_ratios_conc%num_cols)%col_1(1)=1d0 !> Mixing ratio of kinetic reaction rate in last target: identity (1.0) [-]
-        this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(1)=1 !> First element: placeholder or flag value [-]
+        this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(1)=this%mixing_ratios_conc%num_cols !> First element: current water index (last target) [-]
         if (this%BCs%labels(2).eq.1) then !> Check if outflow boundary condition is Dirichlet
 !> Last target with Dirichlet outflow BC
             this%mixing_ratios_conc%cols(this%mixing_ratios_conc%num_cols)%col_1(this%mixing_ratios_conc%cols(& !> Access last element of mixing ratio vector
                 this%mixing_ratios_conc%num_cols)%dim)=& !> Dimension of last target's mixing ratio vector
                 this%X_mat%diag(this%mixing_ratios_conc%num_cols) !> Mixing ratio of current target (X diagonal element for last target) [-]
             this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(2)=0 !> Second element: number of upstream waters (zero for Dirichlet BC) [-]
-            this%mix_conc_indices%cols(1)%col_1(3)=0 !> Third element: number of downstream waters (zero for last target) [-]
+            this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(3)=0 !> Third element: number of downstream waters (zero for last target) [-]
         else !> Outflow BC is Neumann or Robin (non-Dirichlet)
-!> Last target with non-Dirichlet outflow BC
-            this%mixing_ratios_conc%cols(this%mixing_ratios_conc%num_cols)%col_1=[& !> Array constructor for mixing ratios
-                this%X_mat%diag(this%mixing_ratios_conc%num_cols),this%X_mat%sub(this%mixing_ratios_conc%num_cols-1)] !> Diagonal (current) and subdiagonal (upstream neighbor) elements of X [-]
+!> Last target with non-Dirichlet outflow BC: [self, upstream neighbour, outflow boundary water]
+            this%mixing_ratios_conc%cols(this%mixing_ratios_conc%num_cols)%col_1(1)=&
+                this%X_mat%diag(this%mixing_ratios_conc%num_cols) !> Mixing ratio of current target (X diagonal) [-]
+            this%mixing_ratios_conc%cols(this%mixing_ratios_conc%num_cols)%col_1(2)=&
+                this%X_mat%sub(this%mixing_ratios_conc%num_cols-1) !> Mixing ratio of upstream neighbour (X subdiagonal) [-]
+            this%mixing_ratios_conc%cols(this%mixing_ratios_conc%num_cols)%col_1(1+num_out_ext_mix_rat+1)=&
+                this%time_discr%theta_t*this%Z_mat(2)+(1d0-this%time_discr%theta_t)*this%Z_mat_prev(2) !> Mixing ratio of outflow boundary water (Z term) [-]
             this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(2)=this%mixing_ratios_conc%num_cols-1 !> Second element: upstream water index (second-to-last target) [-]
-            this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(3)=1 !> Third element: number of upstream waters (one neighbor) [-]
-            this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(4)=0 !> Fourth element: number of downstream waters (none for last target) [-]
+            this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(1+num_out_ext_mix_rat+1)=&
+                this%spatial_discr%num_targets+num_inf_ext_mix_rat+num_out_ext_mix_rat !> Third element: outflow boundary water index [-]
+            this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(&
+                this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%dim-1)=1 !> Number of upstream waters (one neighbour) [-]
+            this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%col_1(&
+                this%mix_conc_indices%cols(this%mixing_ratios_conc%num_cols)%dim)=0 !> Number of downstream waters (none for last target) [-]
+        end if
+!> Step 9: Dense matrices for the mixing ratios output (same layout as the implicit branch:
+!> mixing_ratios_mat_conc_mesh(j,i) = ratio of domain water j in target i, mixing_ratios_mat_conc_bd(i,1:2) =
+!> inflow/outflow boundary water ratios of target i, A_mat_inv = reaction mixing ratios = identity when explicit)
+        call this%allocate_mixing_ratios_mat_conc_mesh() !> Allocate (zero) domain mixing ratio matrix [-]
+        call this%allocate_mixing_ratios_mat_conc_bd() !> Allocate (zero) boundary mixing ratio matrix [-]
+        call this%allocate_A_mat_inv() !> Allocate reaction mixing ratio matrix [-]
+        this%A_mat_inv=0d0 !> Explicit: reactions mix only with the target itself [-]
+        do i=1,this%spatial_discr%num_targets !> Loop over all targets
+            this%A_mat_inv(i,i)=1d0 !> Identity [-]
+            this%mixing_ratios_mat_conc_mesh(i,i)=this%X_mat%diag(i) !> Ratio of the target itself [-]
+            if (i>1) this%mixing_ratios_mat_conc_mesh(i-1,i)=this%X_mat%sub(i-1) !> Ratio of the upstream neighbour [-]
+            if (i<this%spatial_discr%num_targets) this%mixing_ratios_mat_conc_mesh(i+1,i)=this%X_mat%super(i) !> Ratio of the downstream neighbour [-]
+        end do
+        if (this%BCs%labels(1).eq.1) then !> Dirichlet inflow: boundary ratio Z_mat(1) (stored at position 1+num_inf_ext_mix_rat) [-]
+            this%mixing_ratios_mat_conc_bd(1,1)=this%mixing_ratios_conc%cols(1)%col_1(1+num_inf_ext_mix_rat)
+        else !> Robin/Neumann inflow: boundary ratio stored at position 1+num_inf_ext_mix_rat+1 [-]
+            this%mixing_ratios_mat_conc_bd(1,1)=this%mixing_ratios_conc%cols(1)%col_1(1+num_inf_ext_mix_rat+1)
+        end if
+        if (this%BCs%labels(2).ne.1) then !> Robin/Neumann outflow: boundary ratio stored at position 1+num_out_ext_mix_rat+1 [-]
+            this%mixing_ratios_mat_conc_bd(this%spatial_discr%num_targets,2)=&
+                this%mixing_ratios_conc%cols(this%mixing_ratios_conc%num_cols)%col_1(1+num_out_ext_mix_rat+1)
         end if
     end if !> End of time integration method selection (implicit vs explicit)
 !> Verify that mixing ratios are non-negative and columns sum to 1

@@ -22,9 +22,8 @@
 !> - **Armijo backtracking line search** on \f$\phi=\tfrac12\|\mathbf{f}_k\|_2^2\f$ along the Newton
 !>   direction of the row/column-equilibrated system, with steepest descent \f$-\mathbf{J}^T\mathbf{f}_k\f$
 !>   as fallback
-!> - **Stagnation detection** and **best-solution tracking**
-!> - **Round-off floor** of the residual as termination safeguard; a non-converged best iterate is NEVER
-!>   accepted (no \f$\sqrt{\varepsilon}\f$ acceptance)
+!> - **Stagnation detection** and **best-solution tracking**; a non-converged best iterate is NEVER
+!>   accepted (no \f$\sqrt{\varepsilon}\f$ acceptance, no round-off safeguard)
 !>
 !> **Mathematical Formulation:**
 !>
@@ -46,7 +45,7 @@
 !> No \f$1/c\f$ factor is ever formed; the update \f$c_j^{\mathrm{new}}=10^{p_j+\alpha\Delta p_j}\f$
 !> keeps every concentration positive.
 !>
-!> **Convergence Criteria (user tolerances, OR round-off floor):**
+!> **Convergence Criteria (user tolerances):**
 !> \f[
 !>   \bigl(\|\mathbf{f}_k\|_\infty < \varepsilon_{\mathrm{abs}}
 !>   \;\wedge\; \|\mathbf{f}_k\|_\infty < \varepsilon_{\mathrm{rel}}\,c_s\bigr)
@@ -55,12 +54,8 @@
 !>   \;\wedge\; \log_{10}\|\mathbf{f}_k\|_\infty - \log_{10} c_s < \varepsilon^{\log}_{\mathrm{rel}}\bigr),
 !>   \qquad c_s=\max(\|\mathbf{c}\|_\infty,\varepsilon_{\mathrm{mach}})
 !> \f]
-!> or, failing those, every residual within the forward-error bound of its own evaluation
-!> (\f$2+n_{kin}\f$ terms; the round-off of the rate evaluation itself is not included),
-!> \f[
-!>   |f_{k,i}| \le \rho_i = (2+n_{kin})\,\varepsilon\,\Bigl(|\hat c_i| + c_i
-!>     + \Delta t\,\theta\,\lambda_r \sum_k |S^T_{k,ik}|\,|r_k|\Bigr).
-!> \f]
+!> There is no round-off safeguard: tolerances the arithmetic cannot resolve are not met and the
+!> loop ends through the iteration budget or the stagnation detection with `CV_flag = .false.`.
 !>
 !> **Post-processing at convergence:** the mean kinetic rate \f$\bar{\mathbf{r}}_k = \theta\,\mathbf{r}_k
 !> + (1-\theta)\,\mathbf{r}_k^{\mathrm{old}}\f$ is stored (`set_rxn_rate_kin_avg`), and the kinetic
@@ -168,11 +163,6 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
     real(kind=8), allocatable :: SkT_new(:,:)       !< \f$\mathbf{S}_k^T\f$ of the current zone (= U_SkT_prod with U = I) (n_p x n_kin) [-]
     integer(kind=4), allocatable :: ind_vas(:)      !< Zone-local -> chem_syst species index map (ind_var_act_species) (n_p) [-]
     logical :: skip_eval                            !< Reuse the rates and residual of the accepted line-search point
-!> Local variables — round-off floor of the residual (termination safeguard)
-    real(kind=8) :: zero_tol                        !< Numerically-zero concentration (CV_params%zero), for species with exactly zero \f$\hat c_i\f$ [C]
-    real(kind=8), allocatable :: res_floor(:)       !< Round-off bound \f$\rho_i\f$ of each residual at the current iterate (n_p) [C]
-    real(kind=8), allocatable :: abs_SkT(:,:)       !< \f$|\mathbf{S}_k^T|\f$ (n_p x n_kin) [-]
-    real(kind=8), allocatable :: abs_c_hat(:)       !< \f$|\hat{\mathbf{c}}|\f$ (n_p) [C]
 !> -----------------------------------------------------------------------
 !> \section newton_kin_preproc Pre-processing: initialisation and allocation
 !> -----------------------------------------------------------------------
@@ -186,7 +176,6 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
     rel_tol=this%solid_chemistry%reactive_zone%CV_params%rel_tol
     log_abs_tol=this%solid_chemistry%reactive_zone%CV_params%log_abs_tol
     log_rel_tol=this%solid_chemistry%reactive_zone%CV_params%log_rel_tol
-    zero_tol=this%solid_chemistry%reactive_zone%CV_params%zero
     eps_d=epsilon(1d0)
     n_kin=this%solid_chemistry%mineral_zone%num_minerals_kin+&
         this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts
@@ -196,7 +185,6 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
     allocate(rk_new(n_kin),rk_trial(n_kin),rk_best(n_kin),rk_avg(n_kin))
     allocate(fk(n_p),fk_trial(n_p),conc_nc_best(n_p),conc_nc_save(n_p),c_fix(n_p))
     allocate(dfk_dp(n_p,n_p),dfk_dp_eq(n_p,n_p),Delta_p(n_p),log_c(n_p),row_scale(n_p),col_scale(n_p),ipiv_dgesv(n_p))
-    allocate(res_floor(n_p))
     drk_dlogc=0d0
     dfk_dp=0d0
     rk_best=0d0
@@ -207,9 +195,6 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
     skip_eval=.false.
     rk_old=this%get_rk_old_new_set() !> previous-step rates in the current kinetic set: only for the mean rate stored at convergence
     dt_theta_mr_new=Delta_t*theta*mix_ratio_r
-    !> Loop-invariant factors of the round-off bound of the residual (see the convergence check)
-    abs_SkT=abs(SkT_new)
-    abs_c_hat=abs(c_hat)
 !> -----------------------------------------------------------------------
 !> \section newton_kin_process Process: Newton loop
 !> -----------------------------------------------------------------------
@@ -250,22 +235,18 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
             conc_nc_best=conc_nc
             rk_best=rk_new
         end if
-    !> \subsection newton_kin_conv Convergence check (user tolerances OR round-off floor)
-    !> Round-off floor (evaluated only when the user tolerances are not met): every residual within the
-    !> forward-error bound of its own evaluation,
-    !> rho_i = (2+n_kin) eps (|c_hat_i| + c_i + Dt theta lambda_r sum_k |Sk^T_ik| |r_k|),
-    !> i.e. the sum of 2+n_kin terms forming f_k,i (the round-off of the rate evaluation itself is not
-    !> included). It caps the achievable strictness of the user tolerances (an absolute tolerance below
-    !> one ulp of a large concentration cannot be met).
+    !> \subsection newton_kin_conv Convergence check (user tolerances)
+    !> Arithmetic (abs AND rel) AND logarithmic (log-abs AND log-rel) tolerances on ||f_k||_inf,
+    !> the relative ones scaled by max(||c||_inf, eps); an exactly zero residual is converged (the
+    !> logarithmic tests are undefined for it). There is no round-off safeguard: a tolerance
+    !> the arithmetic cannot resolve is simply not met and the loop ends through the iteration budget
+    !> or the stagnation detection.
         c_scale=max(c_norm,eps_d)
-        CV_flag=(fk_norm<abs_tol .and. fk_norm<rel_tol*c_scale) .and. &
-            (fk_norm>0d0 .and. log10(fk_norm)<log_abs_tol .and. (log10(fk_norm)-log10(c_scale))<log_rel_tol)
-        if (.not. CV_flag) then
-            res_floor=dble(2+n_kin)*eps_d*(abs_c_hat+abs(conc_nc)+abs(dt_theta_mr_new)*matmul(abs_SkT,abs(rk_new)))
-            do ii=1,n_p !> a species with exactly zero total has no root at finite concentrations: accepted as absent below the numerically-zero concentration
-                if (c_hat(ii)==0d0) res_floor(ii)=max(res_floor(ii),zero_tol)
-            end do
-            CV_flag=all(abs(fk)<=res_floor)
+        if (fk_norm==0d0) then
+            CV_flag=.true.
+        else
+            CV_flag=(fk_norm<abs_tol .and. fk_norm<rel_tol*c_scale) .and. &
+                (log10(fk_norm)<log_abs_tol .and. (log10(fk_norm)-log10(c_scale))<log_rel_tol)
         end if
         if (CV_flag) then
             !> the object holds the state and the rates of this iterate; store the mean rate and the
@@ -388,7 +369,6 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
 !> -----------------------------------------------------------------------
     deallocate(fk,fk_trial,drk_dlogc,drk_dlogc_zone,rk_old,rk_new,rk_trial,rk_best,rk_avg,conc_nc_best,conc_nc_save,c_fix)
     deallocate(dfk_dp,dfk_dp_eq,Delta_p,log_c,ipiv_dgesv,row_scale,col_scale,SkT_new,ind_vas)
-    deallocate(res_floor,abs_SkT,abs_c_hat)
 
 contains
 

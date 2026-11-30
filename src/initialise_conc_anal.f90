@@ -370,6 +370,9 @@ subroutine initialise_conc_anal(this,icon,n_icon,indices_constrains,ctot,niter,C
         end if
         speciated=.true. !> the accepted trial is the next iterate: the object and c2_new hold its speciation
     end do
+    !> Reached only on convergence: every failure path above is an error stop
+    print *, '[DEBUG initialise_conc_anal] Newton converged after', niter, 'iters (', trim(this%name), ')'
+    print *, '  ||res||_inf =', inf_norm_vec_real(res), ' ||res/tol_res||_inf =', inf_norm_vec_real(res/tol_res)
 contains
     !> Residual of the water-type constraints at the primary concentrations c1_try (already set in the
     !> object by set_conc_aq_prim_species): ideal guess -> Picard speciation -> compute_res_Jac_res_anal.

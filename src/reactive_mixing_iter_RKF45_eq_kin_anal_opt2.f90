@@ -110,7 +110,7 @@ subroutine reactive_mixing_iter_RKF45_eq_kin_anal_opt2(this,c1_old,c_hat,mix_rat
     integer(kind=8) :: n_sub_total                     !< Sub-steps of length \f$ \Delta t_{bis} \f$ in the full step (\f$ 2^{k_{div}} \f$) [-]
     real(kind=8) :: Delta_t_bis                        !< Current sub-step length \f$ \Delta t/2^{k_{div}} \f$ [T]
     real(kind=8) :: mu                                 !< Initialisation parameter \f$ \mu \in [0,1] \f$ [-]
-    real(kind=8), parameter :: conc_floor = 1d-16      !< Concentration floor: threshold below which a species is considered effectively zero [-]
+    real(kind=8), parameter :: conc_floor = 1d-20      !< Concentration floor: threshold below which a species is considered effectively zero (NOT 1e-16: trace species can be lower) [-]
     real(kind=8), parameter :: rel_floor = 1d-8        !< Relative floor of the initial guess: a guess below rel_floor * c_hat is replaced by the mixed value [-]
     logical :: CV_flag                                 !< Convergence flag from the integrator: .true. if the step was completed [-]
     logical :: use_downstream                          !< Next attempt uses the downstream-water initial guess [-]
@@ -211,7 +211,7 @@ subroutine reactive_mixing_iter_RKF45_eq_kin_anal_opt2(this,c1_old,c_hat,mix_rat
         call set_rk_new(rk_mean)                                             !< End-of-step rates of the object (read by compute_Re, the mass balance and the next step as rk_old)
         !> Speciation polish with the kinetic source frozen at rk_mean: the sub-step speciation residuals
         !> add up to O(n_sub*abs_tol) in U c - u_hat - Delta_t*theta*lambda_r*(U Sk^T)*rk_mean, which the
-        !> single-step consistency check of compute_Re rejects. The round-off-level speciation Newton
+        !> single-step consistency check of compute_Re rejects. The speciation Newton (CV_params tolerances)
         !> started from the sub-stepped state removes it in one or two iterations; if it fails, its best
         !> iterate (never worse than the sub-stepped state) is kept.
         u_fix=u_hat+Delta_t*theta*mix_ratio_r*matmul(this%solid_chemistry%reactive_zone%U_SkT_prod,rk_mean)

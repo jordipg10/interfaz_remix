@@ -27,7 +27,7 @@ module solid_chemistry_m
         integer(kind=4) :: num_solids=0                                     !< Total number of solid species (temporary variable - "chapucilla")
         class(reactive_zone_c), pointer :: reactive_zone                   !< Pointer to reactive zone containing equilibrium solids (minerals, surface complexes, gases)
         class(target_c), pointer :: tar                                    !< Pointer to associated spatial target (bijective mapping)
-        real(kind=8) :: time                       !< Species travel time through solid portion, used for kinetic rate calculations (size = num_solids)
+        real(kind=8) :: time                       !< Time it takes a water particle to reach the position of this target solid from the leftmost (inflow) boundary [T]; used by the kinetic rate time-scaling (rate*a_L*time**(-m))
         logical :: is_interface = .false.                           !< Flag indicating whether the solid chemistry object is an interface
         !=====================================================================
         ! MINERALS
@@ -605,8 +605,9 @@ subroutine compute_conc_minerals_iter(this,Delta_t,lambda_r)
     real(kind=8), intent(in) :: lambda_r !> reaction mixing ratio; scales the eq amount to the aqueous contribution lambda_r*Re
 !> Variables
     integer(kind=4) :: i !> counter minerals
-    real(kind=8), parameter :: eps=1d-16 !> chapuza
+    real(kind=8) :: eps !> zero threshold for mineral volume fractions (CV_params%zero, NOT 1e-16)
 !> Process
+    eps=this%reactive_zone%CV_params%zero
     do i=1,this%reactive_zone%num_minerals
         if (abs(this%min_pore_vol_ratios(this%mineral_zone%num_minerals_kin+i))<eps) then
             continue

@@ -37,7 +37,7 @@
 !> @param[in] path Directory path where 'kinetics_modif.dat' is located
 !> @param[in] unit File unit number for reading
 !>
-!> @note The activation energy is read in kcal/mol and converted to J/mol (factor: 1484)
+!> @note The activation energy is read in J/mol (the unit stated in the header of kinetics_modif.dat) and stored as is
 !> @note Only minerals with index <= num_minerals_kin are processed (kinetic minerals)
 !> @note The file must end with a line containing 'null' as the mineral name
 !>
@@ -98,7 +98,7 @@ subroutine read_kinetics_DB(this,path,unit)
         !> unk: (not currently used)
         !> logK: (not currently used) - equilibrium constant
         !> valence: (not currently used) - species valence
-        !> act_E: activation energy (read in kcal/mol, converted to J/mol)
+        !> act_E: activation energy (J/mol)
         !> supersat_thr: supersaturation threshold for precipitation inhibition
         !> cst: constant (used when skipping non-kinetic minerals)
     
@@ -161,7 +161,7 @@ subroutine read_kinetics_DB(this,path,unit)
             !> mineral%name: name of mineral
             !> N_k: number of parallel reactions for this mineral
             !> N_c: number of catalyzers (applies to all reactions)
-            !> act_E: activation energy (kcal/mol)
+            !> act_E: activation energy (J/mol)
             !> supersat_thr: supersaturation threshold
             !> comments: comment string (not used)
         
@@ -189,7 +189,7 @@ subroutine read_kinetics_DB(this,path,unit)
                 !> ------------------------------------------------------------
                 min_params%num_par_reacts=N_k !> store number of parallel reactions
                 min_params%num_cat=N_c !> store number of catalyzers
-                min_params%act_energy=act_E*1484 !> convert kcal/mol to J/mol (factor: 1484 = 4184/2.82)
+                min_params%act_energy=act_E !> E_a in J/mol, as given in kinetics_modif.dat (no conversion: compute_rk_mineral uses R in J/(mol K))
                 min_params%supersat_threshold=supersat_thr !> store supersaturation threshold
                 
                 !> Allocate parameter arrays

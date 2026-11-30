@@ -25,14 +25,14 @@
 !>      - Ensures mesh resolves dispersion length scale
 !>      - Controls numerical dispersion vs. physical dispersion
 !>
-!>   3. **Fourier Number** (Diffusion Stability, inherited):
+!>   3. **Von Neumann Parameter** (Diffusion Stability, inherited):
 !>      \f[
-!>        Fo = \frac{D \Delta t}{\phi \Delta x^2} \leq 0.5
+!>        \beta = \frac{D \Delta t}{\phi \Delta x^2} \leq 0.5
 !>      \f]
 !>
 !>   Class Hierarchy:
 !>   - stab_params_tpt_1D_c extends stab_params_diff_c
-!>   - Adds Courant and Peclet to inherited Fourier number
+!>   - Adds Courant and Peclet to the inherited Von Neumann parameter
 !>
 !>   Usage:
 !>   \code{.f90}
@@ -59,7 +59,7 @@ module transport_stab_params_m
     !> \extends stab_params_diff_c
     !> \details 
     !>   Encapsulates stability constraints for advection-dispersion transport.
-    !>   Inherits diffusion stability (Fourier number, critical time step).
+    !>   Inherits diffusion stability (Von Neumann parameter, critical time step).
     !>   Adds advection-specific constraints (Courant, Peclet).
     type, public, extends(stab_params_diff_c) :: stab_params_tpt_1D_c
         !> \var Courant
@@ -72,7 +72,7 @@ module transport_stab_params_m
         !> Spatial resolution constraint (should be ≤ 2 to avoid numerical dispersion)
         real(kind=8) :: cell_Peclet
     contains
-        !> Compute all transport stability parameters (Fourier, Courant, Peclet)
+        !> Compute all transport stability parameters (Von Neumann, Courant, Peclet)
         procedure :: compute_stab_params_tpt_1D
         procedure :: compute_cell_Peclet_1D
     end type
@@ -82,25 +82,25 @@ module transport_stab_params_m
         real(kind=8) :: Courant_y  !< Courant number in y-direction
         !real(kind=8) :: Peclet_y   !< Peclet number in y-direction
     contains
-        !> Compute all transport stability parameters in 2D (Fourier, Courant, Peclet)
+        !> Compute all transport stability parameters in 2D (Von Neumann, Courant, Peclet)
         procedure :: compute_stab_params_tpt_2D
         procedure :: compute_cell_Peclet_2D
     end type
     contains
-        !> \brief Compute transport stability parameters (Fourier, Courant, Peclet)
+        !> \brief Compute transport stability parameters (Von Neumann, Courant, Peclet)
         !> \param[in,out] this      Stability parameters object to update
         !> \param[in]     props_obj Transport properties object
         !> \param[in]     mesh      Spatial discretization object
         !> \param[in]     time_step Time step size [T]
         !> \details 
         !>   Computes all stability constraints for advection-dispersion transport.
-        !>   Inherits Fourier number computation, adds Courant and Peclet numbers.
+        !>   Inherits the Von Neumann parameter computation, adds Courant and Peclet numbers.
         !>
         !>   Computed Parameters:
         !>
-        !>   1. **Fourier Number** (from parent class):
+        !>   1. **Von Neumann Parameter** (from parent class):
         !>      \f[
-        !>        Fo = \frac{D \Delta t}{\phi \Delta x^2}
+        !>        \beta = \frac{D \Delta t}{\phi \Delta x^2}
         !>      \f]
         !>
         !>   2. **Courant Number** (advection stability):
@@ -142,7 +142,7 @@ module transport_stab_params_m
             real(kind=8), parameter :: epsilon=1d-12            !< Tolerance for floating-point comparisons [-]
             integer(kind=4) :: i                                !< Loop index
             
-            !call this%stab_params_diff_c%compute_stab_params_diff_1D(props_obj,mesh,time_step)  !< Compute diffusion stability (Fourier, Δt_crit)
+            !call this%stab_params_diff_c%compute_stab_params_diff_1D(props_obj,mesh,time_step)  !< Compute diffusion stability (Von Neumann parameter, Δt_crit)
             
             select type (mesh)                             !< Polymorphic dispatch on properties type
             type is (mesh_1D_Euler_homog_c)                       !< Case: transport properties
@@ -166,11 +166,11 @@ module transport_stab_params_m
                 !     end if
                 !else                                            !< Case: heterogeneous properties
                     Courant_max=props_obj%flux_cent(1)*time_step/(props_obj%porosity(1)*mesh%Delta_x)  !< Initialize with first cell
-                    beta_max=props_obj%disp_cent(1)*time_step/(props_obj%porosity(1)*mesh%Delta_x**2)  !< Initialize dispersion number with first cell
+                    beta_max=props_obj%disp_cent(1)*time_step/(props_obj%porosity(1)*mesh%Delta_x**2)  !< Initialize the Von Neumann parameter with first cell
                     Peclet_max=this%compute_cell_Peclet_1D(props_obj%flux_cent(1),mesh%Delta_x,props_obj%disp_cent(1))  !< Initialize cell Peclet with first cell: Pe = |q|Δx/D
                     do i=2,mesh%Num_targets-mesh%targets_flag   !< Loop over all cells
                         Courant=props_obj%flux_cent(i)*time_step/(props_obj%porosity(i)*mesh%Delta_x)  !< Compute local Courant
-                        beta=props_obj%disp_cent(i)*time_step/(props_obj%porosity(i)*mesh%Delta_x**2)  !< Compute local dispersion number
+                        beta=props_obj%disp_cent(i)*time_step/(props_obj%porosity(i)*mesh%Delta_x**2)  !< Compute local Von Neumann parameter
                         Peclet=this%compute_cell_Peclet_1D(props_obj%flux_cent(i),mesh%Delta_x,props_obj%disp_cent(i))  !< Compute local cell Peclet: Pe = |q|Δx/D
                         if (Courant>Courant_max) then           !< Check if current exceeds maximum
                             Courant_max=Courant                 !< Update maximum
@@ -183,19 +183,19 @@ module transport_stab_params_m
                         end if
                     end do
                     this%Courant=Courant_max                    !< Store maximum Courant number
-                    this%beta=beta_max                     !< Store maximum dispersion number
+                    this%beta=beta_max                     !< Store maximum Von Neumann parameter
                     this%cell_Peclet=Peclet_max                 !< Store maximum cell Peclet number: Pe = |q|Δx/D
                     if (this%Courant>1d0) then                  !< Check Courant condition
                         write(*,'(A,ES10.3,A)') ' WARNING: Courant number Co = ', this%Courant, ' > 1.0'
                         write(*,'(A)') '   Reduce Delta_t or refine mesh (decrease Delta_x)'
                     end if
-                    if (this%beta>0.5d0+1d-10) then               !< Check dispersion condition (with tolerance)
-                        write(*,'(A,ES10.3,A)') ' WARNING: Dispersion number beta = ', this%beta, ' > 0.5'
-                        write(*,'(A)') '   Reduce Delta_t or coarsen mesh (increase Delta_x)'
+                    if (this%beta>0.5d0+1d-10) then               !< Check Von Neumann condition (with tolerance)
+                        write(*,'(A,ES10.3,A)') ' WARNING: Von Neumann parameter beta = ', this%beta, ' > 0.5'
+                        write(*,'(A)') '   If transport is solved explicitly, reduce Delta_t or coarsen mesh (increase Delta_x)'
                     end if
                     if (this%cell_Peclet>2d0) then                   !< Check Peclet condition
                         write(*,'(A,ES10.3,A)') ' WARNING: Cell Peclet number Pe = ', this%cell_Peclet, ' > 2.0'
-                        write(*,'(A)') '   Refine mesh (decrease Delta_x) or increase dispersivity'
+                        write(*,'(A)') '   If transport is Eulerian, refine mesh (decrease Delta_x) or increase dispersivity'
                     end if
                 !end if
             type is (mesh_1D_Euler_heterog_c)                       !< Case: transport properties
@@ -204,7 +204,7 @@ module transport_stab_params_m
                 Peclet_max=this%compute_cell_Peclet_1D(props_obj%flux_cent(1),mesh%Delta_x(1),props_obj%disp_cent(1))  !< Initialize cell Peclet with first cell: Pe = |q|Δx/D
                 do i=2,mesh%Num_targets-mesh%targets_flag   !< Loop over all cells
                     Courant=props_obj%flux_cent(i)*time_step/(props_obj%porosity(i)*mesh%Delta_x(i))  !< Compute local Courant
-                    beta=props_obj%disp_cent(i)*time_step/(props_obj%porosity(i)*mesh%Delta_x(i)**2)  !< Compute local dispersion number
+                    beta=props_obj%disp_cent(i)*time_step/(props_obj%porosity(i)*mesh%Delta_x(i)**2)  !< Compute local Von Neumann parameter
                     Peclet=this%compute_cell_Peclet_1D(props_obj%flux_cent(i),mesh%Delta_x(i),props_obj%disp_cent(i))  !< Compute local cell Peclet: Pe = |q|Δx/D
                     if (Courant>Courant_max) then           !< Check if current exceeds maximum
                         Courant_max=Courant                 !< Update maximum
@@ -216,7 +216,7 @@ module transport_stab_params_m
                         Peclet_max=Peclet                   !< Update maximum
                     end if
                 end do
-                this%beta=beta_max                     !< Store maximum dispersion number
+                this%beta=beta_max                     !< Store maximum Von Neumann parameter
                 this%Courant=Courant_max                    !< Store maximum Courant number
                 this%cell_Peclet=Peclet_max                 !< Store maximum cell Peclet number: Pe = |q|Δx/D
                 if (this%Courant>1d0) then                  !< Check Courant condition
@@ -262,15 +262,15 @@ module transport_stab_params_m
                         beta_max=beta                       !< Update maximum
                     end if
                 end do
-                this%beta=beta_max                     !< Store maximum beta number
+                this%beta=beta_max                     !< Store maximum Von Neumann parameter
                 this%Courant_y=Courant_max                    !< Store maximum Courant number for y-direction
                 if (this%Courant_y>1d0-this%Courant) then                  !< Check Courant condition
                     write(*,'(A,ES10.3,A,ES10.3,A)') ' WARNING: Courant_y = ', this%Courant_y, &
                         ' > 1 - Courant_x = ', 1d0-this%Courant, ' (Co_x + Co_y > 1)'
                     write(*,'(A)') '   Reduce Delta_t or refine mesh in y-direction'
                 end if
-                if (this%beta>0.5d0+1d-10) then               !< Check dispersion condition (with tolerance)
-                    write(*,'(A,ES10.3,A)') ' WARNING: Dispersion number beta = ', this%beta, ' > 0.5'
+                if (this%beta>0.5d0+1d-10) then               !< Check Von Neumann condition (with tolerance)
+                    write(*,'(A,ES10.3,A)') ' WARNING: Von Neumann parameter beta = ', this%beta, ' > 0.5'
                     write(*,'(A)') '   Reduce Delta_t or coarsen mesh (increase Delta_x/Delta_y)'
                 end if
                 this%cell_Peclet = this%compute_cell_Peclet_2D(&
@@ -303,15 +303,15 @@ module transport_stab_params_m
                         beta_max=beta                       !< Update maximum
                     end if
                 end do
-                this%beta=beta_max                     !< Store maximum beta number
+                this%beta=beta_max                     !< Store maximum Von Neumann parameter
                 this%Courant_y=Courant_max                    !< Store maximum Courant number for y-direction
                 if (this%Courant_y>1d0-this%Courant) then                  !< Check Courant condition
                     write(*,'(A,ES10.3,A,ES10.3,A)') ' WARNING: Courant_y = ', this%Courant_y, &
                         ' > 1 - Courant_x = ', 1d0-this%Courant, ' (Co_x + Co_y > 1)'
                     write(*,'(A)') '   Reduce Delta_t or refine mesh in y-direction'
                 end if
-                if (this%beta>0.5d0+1d-10) then               !< Check dispersion condition (with tolerance)
-                    write(*,'(A,ES10.3,A)') ' WARNING: Dispersion number beta = ', this%beta, ' > 0.5'
+                if (this%beta>0.5d0+1d-10) then               !< Check Von Neumann condition (with tolerance)
+                    write(*,'(A,ES10.3,A)') ' WARNING: Von Neumann parameter beta = ', this%beta, ' > 0.5'
                     write(*,'(A)') '   Reduce Delta_t or coarsen mesh (increase Delta_x/Delta_y)'
                 end if
                 this%cell_Peclet=this%compute_cell_Peclet_2D(&

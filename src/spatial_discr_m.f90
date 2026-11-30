@@ -62,6 +62,7 @@ module spatial_discr_m
         integer(kind=4) :: targets_flag     !> 0: cells (control volumes), 1: nodes (grid points)
         real(kind=8) :: measure             !> physical measure: length (1D), area (2D), volume (3D) [length units]
         real(kind=8) :: measure_D           !> dimensionless measure (normalized by characteristic length)
+        real(kind=8) :: cross_area=1d0      !> cross-sectional area of a 1D Eulerian mesh (cell volume = cell length * cross_area); 1 by default [m^2]
         real(kind=8), allocatable :: init_point(:)          !> initial/left boundary point coordinates
         real(kind=8), allocatable :: final_point(:)         !> final/right boundary point coordinates
         integer(kind=4) :: scheme           !> Spatial discretisation scheme: 1=CFD, 2=IFD, 3=Upwind
@@ -75,6 +76,7 @@ module spatial_discr_m
         procedure :: allocate_targets               !< Allocate memory for targets array
         procedure :: set_Num_targets                !< Set number of targets with validation
         procedure :: set_measure                    !< Set physical domain measure
+        procedure :: set_cross_area                 !< Set cross-sectional area (1D Eulerian mesh)
         procedure :: set_scheme                     !< Set numerical scheme (CFD/IFD/Upwind)
         !procedure :: get_target_ind                !< [DISABLED] Get target index from coordinates
         procedure(read_mesh), public, deferred :: read_mesh !< Read mesh from file (dimension-specific)
@@ -277,6 +279,21 @@ module spatial_discr_m
             class(spatial_discr_c) :: this
             integer(kind=4), intent(in) :: dim
             this%dim=dim
+        end subroutine
+
+        !> \brief Set cross-sectional area of a 1D Eulerian mesh
+        !> \param[in,out] this       Spatial discretization object
+        !> \param[in]     cross_area [optional] Cross-sectional area [m^2] (default 1)
+        subroutine set_cross_area(this,cross_area)
+            implicit none
+            class(spatial_discr_c) :: this
+            real(kind=8), intent(in), optional :: cross_area
+            if (present(cross_area)) then
+                if (cross_area<=0d0) error stop "Cross-sectional area must be positive"
+                this%cross_area=cross_area
+            else
+                this%cross_area=1d0
+            end if
         end subroutine
 
         !> \brief Set targets flag (cells vs nodes)

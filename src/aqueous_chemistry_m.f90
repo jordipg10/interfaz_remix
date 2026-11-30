@@ -164,7 +164,6 @@ module aqueous_chemistry_m
         procedure :: compute_contrib_rxn_amnt_kin                        !< Compute contributions to kinetic reaction amounts
         procedure :: compute_contrib_rxn_amnt_eq                         !< Compute contributions to equilibrium reaction amounts (rho_eq = lambda_r*Se_nc^T*Re)
         procedure :: compute_rxn_rate_kin_avg                        !< Compute average kinetic reaction rates during a time step
-        procedure :: sum_eq_rxn_rates
     !> Get procedures - Accessor methods for retrieving chemical data
         procedure :: get_rk_new                                     !< Get new kinetic reaction rates (current time step)
         procedure :: get_rk_old                                     !< Get previous-step kinetic reaction rates in the OLD kinetic set (indices_rk_old / solid_chemistry_old; pairs with get_Sk_nc_old)
@@ -281,7 +280,7 @@ module aqueous_chemistry_m
     !> cells during the first within_zone_dbg_max_step steps. within_zone_dbg_active is armed per
     !> selected cell by compute_c_mix_by_zones so mix_within_zone knows when to write its per-zone
     !> rows. within_zone_dbg_unit=-1 means "not open".
-    public :: within_zone_dbg, within_zone_dbg_unit, within_zone_dbg_step, within_zone_dbg_cells
+    public :: within_zone_dbg, within_zone_dbg_unit, within_zone_dbg_step, within_zone_dbg_cells, within_zone_dbg_max_step
     public :: sim_num_time_steps, spec_fail_print_max_steps
     logical :: within_zone_dbg = .true.                   !< master enable for the zone-mixing trace
     integer :: within_zone_dbg_unit = -1                 !< output unit (opened by the solver; -1=not open)
@@ -295,6 +294,8 @@ module aqueous_chemistry_m
     !> Within-zone sub-mixture of the cross-zone mixing, written to the <root>_zone_waters.out file.
     !> chemistry_c%zone_waters(i,z) holds one per domain target water i and reactive zone z (its scratch
     !> solid chemistry is chemistry_c%zone_solids(i,z), linked once by associate_zone_waters_zone_solids).
+    !> The members of zone z are its target waters and the external waters whose reactive zone has the
+    !> same non-flowing species (set_wat_indices_zones).
     !> cross_zone_mix_core fills the zone waters of the target it mixes: it first resets lambda_c on all of
     !> them and then builds (lambda_c>0) only the zones of the target's mixing stencil, so at the output
     !> steps write_zone_waters (chemistry_m) selects the CURRENT step's sub-mixtures by lambda_c>0.
@@ -3806,8 +3807,9 @@ module aqueous_chemistry_m
                     ' (ind_min = ', ind_min, '), time step ', dbg_kin_mineral_step, ', traced call ', ncall_dbg
                 write(iu,'(A,A,A,I0,A,ES14.6,A)') '[SAT-DBG]   water "', trim(this%name), '" (id ', this%id, '), temp = ', &
                     this%temp, ' K'
-                write(iu,'(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') '[SAT-DBG]   num_aq_rk = ', react%num_aq_rk, &
-                    ' ; logK index = num_eq_reactions (', this%solid_chemistry%reactive_zone%speciation_alg%num_eq_reactions, &
+                write(iu,'(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') '[SAT-DBG]   num_aq_rk = ', react%num_aq_rk, &
+                    ' (stoichiometric, in the IAP: ', react%num_aq_rk_stoich, &
+                    ') ; logK index = num_eq_reactions (', this%solid_chemistry%reactive_zone%speciation_alg%num_eq_reactions, &
                     ') + num_lin_kin (', this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts, &
                     ') + num_redox_kin (', this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts, &
                     ') + ind_min (', ind_min, ') = ', ind_logK
@@ -3815,7 +3817,9 @@ module aqueous_chemistry_m
                     '        activity         a^(-nu)'
             end if
             IAP=1d0
-            do i=1,react%num_aq_rk
+            !> Only the stoichiometric species (slots 1:num_aq_rk_stoich) enter the IAP; the catalysers of the rate law
+            !> outside the stoichiometry that follow in indices_aq_phase have nu = 0 (see set_indices_aq_phase_min)
+            do i=1,react%num_aq_rk_stoich
                 ind_aq_ph=react%indices_aq_phase(i)
                 ind_st=this%indices_aq_species(ind_aq_ph)
                 nu_i=react%stoichiometry(react%indices_react_species(i))
@@ -5142,7 +5146,9 @@ end subroutine
 !> \brief Page-4 within-reactive-zone mixing (algorithm step 2), shared worker of
 !>        mix_within_zone_old_rz / mix_within_zone_new_rz: produces a TEMPORARY water holding the
 !>        speciated sub-mixture (the "mixed water by reactive zone") formed by the mixing waters of the
-!>        target cell that are all grouped in the SAME reactive zone z.
+!>        target cell that are all grouped in the SAME reactive zone z: its target waters and the
+!>        external waters whose own reactive zone has the same non-flowing species
+!>        (set_wat_indices_zones).
 !> \details Zone z is defined by rep_rz, a reactive zone of the group's representative (first member):
 !>          its OLD one (solid_chemistry_old%reactive_zone: the zone the members' previous-step
 !>          concentrations were equilibrated with; for a displaced Lagrangian parcel, the zone of the
@@ -5163,6 +5169,7 @@ end subroutine
 !>          (lambda_*,z,m = lambda_*,i,m / sum_z lambda_*,i,n).
 subroutine mix_within_zone_core(this,all_waters,zone_mix_idx,ratios_conc_norm,ratios_reacts_norm,&
     Delta_t,theta_r,ideal,rep_rz,rep_mz)
+    use reactive_zone_m, only: compare_react_zones
     implicit none
     class(aqueous_chemistry_c), intent(inout) :: this !> water of zone z holding the speciated sub-mixture
     type(aqueous_chemistry_c), intent(in) :: all_waters(:) !> full waters array
@@ -5187,7 +5194,8 @@ subroutine mix_within_zone_core(this,all_waters,zone_mix_idx,ratios_conc_norm,ra
     real(kind=8), allocatable :: c_eq_z(:) !> speciated (equilibrated) variable activity concentrations (Newton output; state stored in this)
     real(kind=8), allocatable :: conc_comp_z(:) !> component concentrations (work array for the speciation)
     real(kind=8), allocatable :: c1_old_init(:) !> primary-species initial guess for the Newton speciation
-    logical :: speciate !> .true. if the sub-mixture is taken to a reactive zone other than its members' own (rep_rz /= the representative's zone): then it is speciated in rep_rz; otherwise it stays the conservative mix
+    logical :: speciate !> .true. if the sub-mixture is taken to a reactive zone with other equilibrium reactions than its members' own (rep_rz and the representative's zone differ in their non-flowing species): then it is speciated in rep_rz; otherwise it stays the conservative mix
+    logical :: same_nf !> .true. if the representative's reactive zone has the same non-flowing species as rep_rz
     !class(solid_chemistry_c), pointer :: zone_solid_chem => null() !> temporary scratch solid chemistry for the zone sub-mixture (discarded on exit)
 
     !> The group's first water represents zone z. The members may sit in cells of OTHER zones (displaced
@@ -5266,14 +5274,17 @@ subroutine mix_within_zone_core(this,all_waters,zone_mix_idx,ratios_conc_norm,ra
     !> zone z's primary order) only serve as the anchor of the retry extrapolation (mu > 0).
     c1_old_init=this%get_c1()
     call this%set_conc_prim_species(c_hat_z(1:n_p_z))
-    !> The sub-mixture is speciated only when it is taken to a reactive zone OTHER than the one its
-    !> members are equilibrated with (rep_rz /= the representative's own reactive zone): a group that
-    !> already belongs to rep_rz (the target's own zone) only needs its conservative mix, since the
-    !> target's own equilibration conserves exactly the components the within-zone speciation would
-    !> (U_z*c_eq_z = U_z*c_hat_z) - the same redundancy that skips stage 2 altogether in the direct
-    !> mix. Its zone water then carries c_hat_z itself (no equilibrium reaction: compute_Re below finds
-    !> rho = c - c_hat = 0) and the equilibrium check does not apply to it.
-    speciate=(rep_water%solid_chemistry%reactive_zone%id/=rep_rz%id)
+    !> The sub-mixture is speciated only when it is taken to a reactive zone with OTHER equilibrium
+    !> reactions than the one its members are equilibrated with: a group whose zone has the same
+    !> non-flowing species as rep_rz (compare_react_zones on the representative's own reactive zone:
+    !> the target's own zone, or an external water's water-type zone with the same species under
+    !> another id) only needs its conservative mix, since the target's own equilibration conserves
+    !> exactly the components the within-zone speciation would (U_z*c_eq_z = U_z*c_hat_z) - the same
+    !> redundancy that skips stage 2 altogether in the direct mix. Its zone water then carries c_hat_z
+    !> itself (no equilibrium reaction: compute_Re below finds rho = c - c_hat = 0) and the equilibrium
+    !> check does not apply to it.
+    call compare_react_zones(rep_water%solid_chemistry%reactive_zone,rep_rz,same_nf)
+    speciate=.not. same_nf
     if (within_zone_dbg_active) then
         write(within_zone_dbg_unit,'(A,I0,A,I0,A,I0,A,L1)') "[ZONE-DBG]   zone rep water=", zone_mix_idx(1), &
             " n_members=", size(zone_mix_idx), " n_var_act=", n_v_z, " speciated=", speciate
@@ -5459,20 +5470,24 @@ subroutine mix_within_zone_new_rz(this,all_waters,zone_mix_idx,ratios_conc_norm,
 end subroutine mix_within_zone_new_rz
 
 !> \brief Consistent WMA cross-zone mixing (algorithm stages 2 and 3) for one target cell.
-!> \details Stage 2: mixes, within each reactive zone, the target waters of that zone's column of
-!>          wat_indices_zones (the target waters grouped by the zone of their previous-step state:
-!>          the zone their old concentrations were equilibrated with, i.e. for a displaced Lagrangian
-!>          parcel the zone of the cell it comes from) with their mixing ratios in this cell's stencil
-!>          (mix_within_zone) into a temporary
+!> \details Stage 2: mixes, within each reactive zone, the waters of that zone's column of
+!>          wat_indices_zones (set_wat_indices_zones: the target waters of the zone's cells - for a
+!>          displaced Lagrangian parcel the zone of the cell it sits in - and the external waters whose
+!>          own reactive zone has the same non-flowing species as the zone) with their mixing ratios
+!>          in this cell's stencil (mix_within_zone) into a temporary
 !>          speciated water, each water carrying its reaction mixing ratio in the within-zone kinetic
 !>          term. Stage 3: cross-zone mixes those zone waters in AQUEOUS-PHASE species space
 !>          (so different primary/secondary partitions across zones are handled through each zone
 !>          water's indices_aq_species), weighted by each zone's total concentration mixing ratio,
-!>          together with the external waters (ext_wat_indices, mixed directly):
+!>          together with the direct external waters (those of ext_wat_indices in no zone column,
+!>          mixed directly):
 !>            c_hat = sum_z lambda_c,z c_hat_z + sum_ext lambda_ext c_ext,
 !>          while c_mix is the purely conservative mix of all the waters (no reaction).
-!>          Direct mix (no internal zone in the stencil, single-zone domain, or every non-external water
-!>          from the target's own current zone): mix_within_zone is skipped and the (1-theta_r) previous-step
+!>          Direct mix (the target is not an interface between mixing zones: fewer than two zones other
+!>          than its own current zone contribute to the stencil, e.g. a purely upstream stencil at an
+!>          interface cell, a single-zone domain, or only members of its own zone): mix_within_zone is
+!>          skipped, the target's own equilibration takes the whole equilibrium reaction, and the
+!>          (1-theta_r) previous-step
 !>          KINETIC term of the reaction-mixing waters is added here to c_hat (c_mix stays conservative).
 !>          The new-step (theta_r) reaction term, c_hat + Delta_t*r_tilde_i, is added afterwards by the
 !>          solver (add_curr_step_react_mix_contrib_opt* already applies the theta_r weight to r_tilde_i);
@@ -5615,16 +5630,20 @@ end subroutine write_zone_dbg_c_mix
 !> Conservative core shared by compute_c_mix_by_zones_{cons,lump}: stage 2 (within-zone mixing with
 !> the per-water reaction ratios react_lam) and stage 3 (cross-zone aqueous mixing). The grouping
 !> of the mixing waters is taken as given, no classification is done here: the members of reactive
-!> zone z are the target waters listed in column z of wat_indices_zones (the zone their
-!> previous-step state was equilibrated with: for a displaced Lagrangian parcel the zone of the cell
-!> it comes from, the solvers regroup the columns after each displacement; with a Neumann outflow the
-!> boundary water holding the parcel that left the last cell is listed in that cell's zone column too)
-!> and the external waters
-!> are those of ext_wat_indices; each one's mixing ratio is read by its global water index. The zone
-!> members are mixed and re-speciated within their zone (mix_within_zone), whose component matrix
-!> cancels their equilibrium reaction term (U_z*S_eq^T = 0); the external waters (boundary and
-!> recharge, whose water-type zones are not in chemistry%reactive_zones) are mixed directly in
-!> stage 3; the cross-zone mix is then equilibrated with the target cell's CURRENT zone by the solver.
+!> zone z are the waters listed in column z of wat_indices_zones (set_wat_indices_zones: the target
+!> waters of the cells of zone z - for a displaced Lagrangian parcel the zone of the cell it sits in,
+!> the solvers regroup the columns after each displacement; with a Neumann outflow the boundary water
+!> holding the parcel that left the last cell is listed in that cell's zone column too - and the
+!> EXTERNAL waters whose own reactive zone has the SAME NON-FLOWING SPECIES as zone z, i.e. the same
+!> equilibrium reactions under another zone id); each one's mixing ratio is read by its global water
+!> index. The zone members are mixed and re-speciated within their zone (mix_within_zone), whose
+!> component matrix cancels their equilibrium reaction term (U_z*S_eq^T = 0); an external water
+!> grouped in a zone other than the target's is thereby brought to equilibrium with the target's
+!> CURRENT zone together with that zone's other members, one grouped in the target's own zone is
+!> mixed as it is (same equilibrium reactions). The DIRECT externals, those of ext_wat_indices absent
+!> from every zone column (boundary and recharge waters whose non-flowing species match no domain
+!> zone), are mixed directly in stage 3; the cross-zone mix is then equilibrated with the target
+!> cell's CURRENT zone by the solver.
 !> Builds c_hat (mixed + within-zone reacted) and c_mix (conservative mix) and stores the latter on
 !> the target water. Adds NO kinetic term itself: the caller adds its own previous-step kinetic
 !> contribution (direct_mix tells it whether mix_within_zone was skipped).
@@ -5632,27 +5651,30 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
     ext_wat_indices,Delta_t,theta_r,ideal,c_hat,c_mix,direct_mix)
     implicit none
     type(aqueous_chemistry_c), intent(inout) :: all_waters(:) !> full waters array (self water's conc_mix is updated with the conservative mix)
-    type(zone_water_c), intent(inout) :: zone_waters(:) !> one temporary speciated water per zone
+    type(zone_water_c), intent(inout) :: zone_waters(:) !> this target's zone waters (chemistry%zone_waters(idx,:)): one temporary speciated water per domain reactive zone (the within-zone sub-mixtures), each with its own scratch solid chemistry
     integer(kind=4), intent(in) :: conc_idx(:) !> concentration-mixing waters (self first), global indices
     real(kind=8), intent(in) :: conc_lam(:) !> concentration mixing ratios (aligned with conc_idx, sum=1)
     real(kind=8), intent(in) :: react_lam(:) !> reaction mixing ratio of each concentration-mixing water (aligned with conc_idx; 0 for the waters that mix concentrations but not reaction rates) for the within-zone kinetic term
-    type(int_array_c), intent(in) :: wat_indices_zones !> per reactive zone (col j = zone id): global indices of the waters whose previous-step state belongs to that zone (chemistry%wat_indices_zones): the members of each within-zone mix
-    integer(kind=4), intent(in) :: ext_wat_indices(:) !> global indices of the external waters (chemistry%ext_waters_indices: boundary and recharge; the Lagrangian solvers add the inflow cells, whose parcel is the boundary water, and remove the Neumann outflow waters, which hold the parcel that left the last cell and are grouped in that cell's zone column instead): mixed directly in stage 3, never speciated within a zone
+    type(int_array_c), intent(in) :: wat_indices_zones !> per reactive zone (col j = zone id): global indices of the waters grouped in that zone (chemistry%wat_indices_zones: its target waters and the external waters with the same non-flowing species): the members of each within-zone mix
+    integer(kind=4), intent(in) :: ext_wat_indices(:) !> global indices of the external waters (chemistry%ext_waters_indices: boundary and recharge; the Lagrangian solvers may add the inflow cells, whose parcel is the boundary water, and remove the Neumann outflow waters, which hold the parcel that left the last cell and are grouped in that cell's zone column instead). Those listed in a zone column are mixed as members of that zone; the others (direct externals) are mixed directly in stage 3
     real(kind=8), intent(in) :: Delta_t !> time step
     real(kind=8), intent(in) :: theta_r !> time weighting factor
     logical, intent(in) :: ideal !> per-zone speciation: .true. ideal (gamma=1), .false. non-ideal
     real(kind=8), intent(out), allocatable :: c_hat(:) !> cross-zone mixed AND within-zone reacted concentrations (target basis); allocated here, size = num_var_act_species (aqueous + non-aqueous variable-activity species)
     real(kind=8), intent(out), allocatable :: c_mix(:) !> conservative part of c_hat: pure previous-step mixing, no reaction rates; allocated here, size = num_aq_var_act_species (aqueous variable-activity species only)
-    logical, intent(out) :: direct_mix !> .true. when mix_within_zone was skipped (all waters mixed directly): no contributing zone other than the target's own current zone, or a single-zone domain
+    logical, intent(out) :: direct_mix !> .true. when mix_within_zone was skipped (all waters mixed directly): fewer than two zones other than the target's own current zone contribute to the stencil (the target is not an interface between mixing zones), or a single-zone domain
 
-    integer(kind=4) :: nmix, p, q, w, z, nzd, self_zone_id, i, aq_idx
+    integer(kind=4) :: nmix, p, q, w, z, nzd, self_zone_id, i, aq_idx, n_ext_dir
+    integer(kind=4) :: n_foreign !> number of zones other than the target's own that contribute to the stencil (lam_c_zone>0): the target acts as an interface between mixing zones when >= 2
     integer(kind=4) :: n_aq, n_aq_prim, n_aq_sec, n_prim, n_vas
     real(kind=8), allocatable :: lam_glob(:) !> concentration mixing ratio of every water, by global index (0 outside this cell's stencil)
     real(kind=8), allocatable :: rlam_glob(:) !> reaction mixing ratio of every water, by global index (0 outside this cell's stencil)
     real(kind=8), allocatable :: lam_c_zone(:) !> per-zone total concentration mixing ratio, indexed by zone id (0 for a zone absent from the stencil)
-    real(kind=8) :: lam_ext !> total concentration mixing ratio of the external waters
+    real(kind=8) :: lam_ext !> total concentration mixing ratio of the direct external waters
     real(kind=8), allocatable :: grp_rc(:), grp_rr(:) !> group within-zone conc & reaction ratios
     real(kind=8) :: sum_rr
+    logical, allocatable :: in_zone(:) !> in_zone(j)=.true. if water j is listed in a column of wat_indices_zones (mixed as a zone member, never as a direct external)
+    integer(kind=4), allocatable :: ext_dir(:) !> direct externals: the waters of ext_wat_indices listed in no zone column (mixed directly in stage 3)
     
     !type(aqueous_chemistry_c), allocatable :: zone_waters_aq_chem(:) !> aqueous chemistry of the zone waters
     real(kind=8), allocatable :: c_tmp(:)
@@ -5673,24 +5695,46 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
     lam_glob(conc_idx)=conc_lam
     rlam_glob(conc_idx)=react_lam
     allocate(lam_c_zone(nzd))
+    allocate(in_zone(size(all_waters)))
+    in_zone=.false.
     do z=1,nzd
         lam_c_zone(z)=sum(lam_glob(wat_indices_zones%cols(z)%col_1))
+        in_zone(wat_indices_zones%cols(z)%col_1)=.true.
     end do
-    lam_ext=sum(lam_glob(ext_wat_indices))
+    !> Direct externals: the external waters listed in no zone column (their non-flowing species
+    !> match no domain zone's); an external water grouped in a zone column (set_wat_indices_zones) is
+    !> a member of that zone's within-zone mix and must not be mixed a second time here
+    ext_dir=pack(ext_wat_indices,.not. in_zone(ext_wat_indices))
+    n_ext_dir=size(ext_dir)
+    lam_ext=sum(lam_glob(ext_dir))
+    if (size(zone_waters)<nzd) then
+        print '(A,I0,A,I0,A,I0)', "[ZONE-MIX] ERROR: target=", conc_idx(1), " zone_waters has ", size(zone_waters), &
+            " columns for ", nzd, " reactive zones (see set_zone_waters)"
+        error stop "[ZONE-MIX] not enough zone waters for the reactive zones"
+    end if
     !> Direct mix (mix_within_zone skipped, all waters mixed directly; the caller adds the kinetic
-    !> term) when no zone other than the TARGET's own CURRENT reactive zone contributes to the
-    !> stencil (only external waters and/or waters from the target's zone), or when the domain has
-    !> a single reactive zone. In that case the target's equilibration conserves exactly the
-    !> components the within-zone speciation would (U_z*c_hat_z = U_z*c_mix_z), so the stage-2
-    !> speciation is redundant. A contributing OLD zone DIFFERENT from the target's current zone
-    !> (parcels displaced across a zone interface together with their stencil) still needs the
-    !> within-zone speciation in that old zone.
-    !> the target's CURRENT reactive zone (the within-zone mixing uses the new-zone variant)
-    self_zone_id=all_waters(conc_idx(1))%solid_chemistry%reactive_zone%id
-    direct_mix=.true.
+    !> term) unless the target acts as an INTERFACE between mixing zones: at least TWO zones other
+    !> than its own CURRENT reactive zone contribute to its stencil (lam_c_zone>0). With a single
+    !> foreign zone (e.g. a purely upstream stencil at an interface cell: the downstream zone's
+    !> ratios are zero) the cell separates nothing: its own equilibration conserves exactly the
+    !> components the within-zone speciation would (U_z*c_eq_z = U_z*c_hat_z, same final state) and
+    !> attributes the whole equilibrium reaction to the cell itself, whereas the within-zone route
+    !> would leave the sub-mixture's reaction out of the cell's own Re (and out of the direct-mixing
+    !> result). The same holds, a fortiori, when only members of the target's zone (the external
+    !> waters with its non-flowing species included) and direct externals contribute, or when the
+    !> domain has a single reactive zone. With two or more foreign zones their members are mixed and
+    !> re-speciated within each zone first (stage 2) and then mixed across zones (stage 3).
+    !> the target's CURRENT reactive (and mineral) zone (the within-zone mixing uses the new-zone
+    !> variant); aliases (no copy) of the pointer targets, used as the representative zone of every
+    !> within-zone speciation
+    associate(self_zone => all_waters(conc_idx(1))%solid_chemistry%reactive_zone, &
+              self_mz => all_waters(conc_idx(1))%solid_chemistry%mineral_zone)
+    self_zone_id=self_zone%id
+    n_foreign=0
     do z=1,nzd
-        if (z/=self_zone_id .and. lam_c_zone(z)>0d0) direct_mix=.false.
+        if (z/=self_zone_id .and. lam_c_zone(z)>0d0) n_foreign=n_foreign+1
     end do
+    direct_mix=(n_foreign<2)
     if (single_zone) direct_mix=.true.
 
     !> [ZONE-DBG] arm the per-cell zone-mixing trace for this target water. mix_within_zone reads
@@ -5707,7 +5751,8 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG] REMIX per-cell zone-mixing trace (compute_c_mix_by_zones / mix_within_zone)"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG] one block per (step, target water); concentrations [mol/L]"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG] stage 2 (mix_within_zone) emits one sub-block per reactive zone in the"
-        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   cell's mixing stencil:"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   cell's mixing stencil (its members: the zone's target waters and the external"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   waters with the same non-flowing species, set_wat_indices_zones):"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   zone var act : the zone's variable-activity species (conc_nc column order)"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   ratios_conc  : within-zone concentration mixing ratios (per member, sum=1)"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   r_tilde_z    : within-zone previous-step kinetic reaction term"
@@ -5716,9 +5761,15 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   rho_eq/Re/re_mean : eq contributions, amounts and rates (aqueous & solid)"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG] stage 3 (cross-zone aqueous mixing), target-cell aqueous var-act species:"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   lambda_c per zone : each zone's total concentration mixing ratio"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   direct externals : external waters in no zone column (non-flowing species matching"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]     no domain zone), mixed directly with their mixing ratios"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   c_hat        : cross-zone mixed (and within-zone reacted) var-act conc = result of this subroutine"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   c_mix        : conservative cross-zone mix (transport only, no reaction)"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   within-zone rxn : c_hat - c_mix (per aqueous var-act species)"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG] [SUMEQ-DBG] blocks (chemistry%compute_eq_rxn_rates_intf, after the step's mixing, INTERFACE cells only):"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   own re_mean (solid) : the target's solid eq mean rates before the sums (minerals, then exchange)"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   + ...               : each neighbouring sub-mixture added UNWEIGHTED"
+        write(within_zone_dbg_unit,'(A)') "[ZONE-DBG]   summed/added re_mean: the target's rates after the sums and the total added"
         write(within_zone_dbg_unit,'(A)') "[ZONE-DBG] =================================================================="
         zonedbg_descr_written=.true.
     end if
@@ -5739,7 +5790,8 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
 
     !> Stage 2: within-zone mixing -> one temporary speciated water per zone (multi-zone domains only),
     !> indexed by zone id. The members of zone z are the waters of column z of
-    !> wat_indices_zones, each with its own mixing ratios (0 for a member outside the stencil). A
+    !> wat_indices_zones (its target waters and the external waters with the same non-flowing
+    !> species), each with its own mixing ratios (0 for a member outside the stencil). A
     !> zone absent from the stencil, or present with ZERO total weight (a far-field cell of the dense
     !> implicit theta_t=1 stencil), contributes nothing: it is skipped here (avoiding a 0/0 in the
     !> ratio renormalisation) and in stage 3 via the same lam_c_zone(z)<=0 test.
@@ -5770,7 +5822,7 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
         if (within_zone_dbg_active) write(within_zone_dbg_unit,'(A,I0,A,ES13.5)') &
             "[ZONE-DBG]   -- reactive zone id=", z, " lambda_c=", lam_c_zone(z)
         call zone_waters(z)%aq_chem%mix_within_zone_new_rz(all_waters,grp_glob,grp_rc,grp_rr,Delta_t,theta_r,ideal,&
-            all_waters(conc_idx(1))%solid_chemistry%reactive_zone,all_waters(conc_idx(1))%solid_chemistry%mineral_zone) !> rep_rz = self water's zone
+            self_zone,self_mz) !> rep_rz = self water's zone
         call zone_waters(z)%set_tar_wat_idx(conc_idx(1))
         call zone_waters(z)%set_zone_id(z)
         call zone_waters(z)%set_lambda_c(lam_c_zone(z))
@@ -5791,9 +5843,9 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
         aq_idx=self%indices_aq_phase(i)
         if (direct_mix) then
             !> Direct mix: mix_within_zone was skipped (zone_waters not built), so the aqueous slots are
-            !> the purely conservative previous-step mix over ALL mixing waters (domain and external,
-            !> each mapped through its own aqueous-species index); the kinetic previous-step term is
-            !> added by the caller.
+            !> the purely conservative previous-step mix over ALL mixing waters (zone members and direct
+            !> externals alike, each mapped through its own aqueous-species index); the kinetic
+            !> previous-step term is added by the caller.
             do p=1,nmix
                 c_tmp(i)=c_tmp(i)+conc_lam(p)*all_waters(conc_idx(p))%conc_old(&
                     all_waters(conc_idx(p))%indices_aq_species(aq_idx))
@@ -5801,10 +5853,10 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
             c_cons(i)=c_tmp(i)
             cycle
         end if
-        !> domain zones: speciated within-zone sub-mixtures. c_tmp takes the speciated concentration;
-        !> c_cons the pre-speciation mix c_hat_z, read from the zone water's conc_mix through the
-        !> species' slot (var-act column order, NOT the water's concentration index: see
-        !> zone_water_mix_cons).
+        !> domain zones: speciated within-zone sub-mixtures (their members include the external
+        !> waters grouped in them). c_tmp takes the speciated concentration; c_cons the pre-speciation
+        !> mix c_hat_z, read from the zone water's conc_mix through the species' slot (var-act column
+        !> order, NOT the water's concentration index: see zone_water_mix_cons).
         do z=1,nzd
             if (lam_c_zone(z)<=0d0) cycle !> zone absent from the stencil or with zero weight: zone_waters(z) not built
             if (single_zone) then
@@ -5819,14 +5871,20 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
                     zone_waters(z)%aq_chem%indices_aq_species(aq_idx))
             end if
         end do
-        !> external waters: previous-step aqueous concentration mixed directly (mapped through each
-        !> water's own aqueous-species index), not per-zone speciated
-        do q=1,size(ext_wat_indices)
-            w=ext_wat_indices(q)
+        !> direct externals (external waters in no zone column: non-flowing species matching no
+        !> domain zone): previous-step aqueous concentration mixed directly with their own mixing
+        !> ratios (mapped through each water's own aqueous-species index), not per-zone speciated;
+        !> the target's own equilibration takes care of them
+        do q=1,n_ext_dir
+            w=ext_dir(q)
             c_tmp(i)=c_tmp(i)+lam_glob(w)*all_waters(w)%conc_old(all_waters(w)%indices_aq_species(aq_idx))
             c_cons(i)=c_cons(i)+lam_glob(w)*all_waters(w)%conc_old(all_waters(w)%indices_aq_species(aq_idx))
         end do
     end do
+    if (within_zone_dbg_active .and. n_ext_dir>0) then
+        write(within_zone_dbg_unit,'("[ZONE-DBG]   direct externals   =",*(1X,I0))') ext_dir
+        write(within_zone_dbg_unit,'("[ZONE-DBG]   their lambda_c     =",*(ES13.5))') lam_glob(ext_dir)
+    end if
     !> Mass-balance check. (1) Partition: the mixing weights must sum to 1 (conservative transport).
     !> (2) Per-species (dbg): compare the mixed aqueous concentration against the purely conservative
     !> cross-zone mix of the previous-step concentrations; the difference is the within-zone reaction
@@ -5890,7 +5948,8 @@ subroutine cross_zone_mix_core(all_waters,zone_waters,conc_idx,conc_lam,react_la
     self%conc_mix=c_mix
     if (within_zone_dbg_active .and. .not. direct_mix) &
         write(within_zone_dbg_unit,'("[ZONE-DBG]   lambda_c per zone  =",*(ES13.5))') lam_c_zone
-    end associate
+    end associate !> self
+    end associate !> self_zone, self_mz
 end subroutine cross_zone_mix_core
 
 !> Pre-speciation mix value of a zone water for one of its aqueous species. conc_hat is laid out
@@ -6209,7 +6268,6 @@ subroutine compute_r_tilde_impl_opt2(mix_waters,ind_var_act_species_rz,&
     real(kind=8), allocatable :: S_nc_c_old(:,:) !> full old stoichiometric matrix of the current (self) cell
     real(kind=8), allocatable :: r_old_c(:) !> full old reaction rates of the current (self) cell
     !real(kind=8), allocatable :: rk_tilde_aux(:) !> auxiliary variable to store the aqueous kinetic reaction rates after mixing
-    real(kind=8), parameter :: eps=1d-16 !> machine epsilon
     !real(kind=8) :: mu=1d0 !> parameter for extrapolation of downstream waters rk
     
     num_mix_wat=size(mix_waters)
@@ -8257,9 +8315,10 @@ end subroutine
         !print *, associated(other%gas_chemistry)                          !< Debug print statement (commented out)
         call this%copy_aq_chem_Lagr(other)                            !< Assign parent class data from local_chemistry_c base class
         !> full copy: unlike the Lagrangian parcel copy, the temperature and the quantities that go
-        !> with it (pure-water density, Debye-Hückel A and B) are transferred too
+        !> with it (pure-water density, Debye-Hückel A and B) and the volume are transferred too
         this%temp=other%temp
         this%density=other%density
+        this%volume=other%volume
         this%params_aq_sol=other%params_aq_sol
         if (allocated(other%conc_mix)) then
             this%conc_mix=other%conc_mix                        !< Copy concentration mixture constraints array (value assignment)
@@ -8322,19 +8381,26 @@ end subroutine
     !> temperature (its logK must then be rebuilt with compute_logK_PHREEQC_aq_chem). The same holds
     !> for the quantities that depend only on the cell temperature: the pure-water density and the
     !> Debye-Hückel parameters A and B (params_aq_sol), which are kept from the destination too.
+    !> The volume is NOT copied either: it is the pore volume of the cell (set_cell_volumes), used to
+    !> convert mol/L into moles (cumulative mineral mass, mass balances). The boundary water has the
+    !> default volume (1 L), which would otherwise be carried into cell 1 by introduce_particle and
+    !> then through the whole domain by the parcel shift.
     subroutine copy_aq_chem_Lagr(this,other)
         !!> This subroutine assigns the content of an aqueous chemistry object to another one
         class(aqueous_chemistry_c) :: this                                 !< Destination aqueous chemistry object (target for assignment)
         class(aqueous_chemistry_c), intent(in) :: other                    !< Source aqueous chemistry object (source for copying)
         real(kind=8) :: temp_cell                                          !< temperature of the destination cell, preserved across the copy
         real(kind=8) :: density_cell                                       !< pure-water density of the destination cell, preserved across the copy
+        real(kind=8) :: volume_cell                                        !< pore volume of the destination cell [L], preserved across the copy
 
         temp_cell=this%temp
         density_cell=this%density
+        volume_cell=this%volume
         !print *, associated(other%gas_chemistry)                          !< Debug print statement (commented out)
         call this%copy_local_chemistry(other)                            !< Assign parent class data from local_chemistry_c base class
         this%temp=temp_cell                                                !< the parcel takes the cell's temperature
         this%density=density_cell                                          !< and the cell's pure-water density (function of its temperature)
+        this%volume=volume_cell                                            !< and the cell's pore volume
         !print *, associated(other%gas_chemistry)                          !< Debug print statement (commented out)
         
         !> Copy scalar position array if allocated in source
@@ -9159,26 +9225,7 @@ end subroutine
                 error stop "Other aqueous chemistry object must have an associated aqueous phase."
             end if
         end subroutine copy_aqueous_attributes
-
-        subroutine sum_eq_rxn_rates(this,zone_waters)
-            class(aqueous_chemistry_c), intent(inout) :: this
-            !real(dp), intent(in) :: lambda_r
-            class(zone_water_c), intent(in) :: zone_waters(:)
-            integer :: i
-            do i=2,size(zone_waters)-1
-                if ((this%solid_chemistry%is_interface .eqv. .true.) .and. this%solid_chemistry%reactive_zone%id==&
-                    zone_waters(i)%zone_id) then
-                        this%solid_chemistry%rxn_rate_eq = this%solid_chemistry%rxn_rate_eq + &
-                            zone_waters(i-1)%aq_chem%solid_chemistry%rxn_rate_eq + &
-                            zone_waters(i+1)%aq_chem%solid_chemistry%rxn_rate_eq
-                        this%solid_chemistry%rxn_amnt_eq = this%solid_chemistry%rxn_amnt_eq + &
-                            zone_waters(i-1)%aq_chem%solid_chemistry%rxn_amnt_eq + &
-                            zone_waters(i+1)%aq_chem%solid_chemistry%rxn_amnt_eq
-                        this%solid_chemistry%cum_rxn_amnt_eq = this%solid_chemistry%cum_rxn_amnt_eq + &
-                            zone_waters(i-1)%aq_chem%solid_chemistry%cum_rxn_amnt_eq + &
-                            zone_waters(i+1)%aq_chem%solid_chemistry%cum_rxn_amnt_eq
-                end if
-            end do
-            !call this%compute_contrib_rxn_amnt_eq(lambda_r)
-        end subroutine sum_eq_rxn_rates
+        !> NOTE: the summation of the equilibrium reaction rates at the solid-solid interfaces (formerly
+        !> sum_eq_rxn_rates here) is done by chemistry_c%compute_eq_rxn_rates_intf (chemistry_m), which
+        !> also stores the totals in chemistry%eq_rxn_rates_intf.
 end module                                                                  !< End of aqueous_chemistry_m module

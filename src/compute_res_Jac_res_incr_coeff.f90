@@ -75,6 +75,7 @@ subroutine compute_res_Jac_res_incr_coeff(this,c2,indices_icon,n_icon,indices_co
     
     allocate(c1_pert(this%solid_chemistry%reactive_zone%speciation_alg%num_prim_species),res_pert(& !> Allocate perturbed primary concentration array (size = number of primary species)
     this%solid_chemistry%reactive_zone%speciation_alg%num_prim_species)) !> Allocate perturbed residual array (size = number of primary species)
+    allocate(c2_pert(this%solid_chemistry%reactive_zone%speciation_alg%num_eq_reactions)) !> Allocate perturbed secondary concentration array (compute_c2_from_c1_Picard writes into a pre-allocated c2)
     
     indices_Jac=indices_icon%get_vector_int() !> Extract vector of icon indices from indices_icon object for use in residual computation [-]
     call this%compute_res_init(indices_icon,n_icon,indices_constrains,ctot,res) !> Compute initial (unperturbed) residual vector using current primary concentrations and constraints [-]

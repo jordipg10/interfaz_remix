@@ -114,7 +114,10 @@ subroutine solve_reactive_mixing_cons(this,dir,root,mixing_ratios_conc,mixing_ra
         end if
     end do
     unit=7
-    open(unit,file=dir//trim(root)//'_Euler_consistent_output.out',form="formatted",access="sequential",status="unknown")
+    !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+    if (this%chem_out_options%num_vars>0) then
+        open(unit,file=dir//trim(root)//'_Euler_consistent_output.out',form="formatted",access="sequential",status="unknown")
+    end if
     !> Output headers/blocks are written per step by write_out_step_vars (honours chem_out_options%vars)
 
 !> -----------------------------------------------------------------------

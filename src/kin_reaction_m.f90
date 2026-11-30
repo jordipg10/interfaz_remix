@@ -98,6 +98,8 @@ module kin_reaction_m
             !>   - Acid-catalyzed dissolution: num_aq_rk = 1 (H⁺)
             !>   - Monod reaction: num_aq_rk = 2 (e.g., glucose + O₂)
             !>   - Complex catalysis: num_aq_rk > 2
+            !>   - Mineral kinetics: variable-activity aqueous species of the stoichiometry + catalysers of the
+            !>     rate law outside it (e.g. CO2(aq) for calcite), see kin_mineral_c%set_indices_aq_phase_min
         
         integer(kind=4), allocatable :: indices_aq_phase(:) !> Indices of rate-controlling species in aqueous phase [-]
             !> Array dimension: (num_aq_rk)
@@ -108,6 +110,7 @@ module kin_reaction_m
             !> Array dimension: (num_aq_rk)
             !> indices_react_species(i) = position in stoichiometry/species_ind for the i-th aqueous species
             !> Needed when not all species in the reaction are aqueous (e.g., H2O with constant activity)
+            !> 0 when the i-th rate-controlling species is not in the stoichiometry (catalyser of a mineral rate law)
     
     contains
         !> ----------------------------------------------------------------

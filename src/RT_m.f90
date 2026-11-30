@@ -58,6 +58,8 @@ module RT_m                                                                  !< 
     use transport_m, only: transport_1D_c!, transport_2D_c                                      !< Import stationary transport class for steady-state problems
     use time_discr_m, only: time_discr_homog_c, time_discr_heterog_c                               !< Import time discretization classes
     use spatial_discr_m, only: spatial_discr_c                                  !< Import spatial discretization class
+    use spatial_discr_1D_m, only: mesh_1D_Euler_homog_c, mesh_1D_Euler_heterog_c !< Import 1D Eulerian meshes (cell volumes of the target waters and solids)
+    use spatial_discr_rad_m, only: spatial_discr_rad_c                          !< Import radial mesh (cell volumes of the target waters and solids)
     use target_water_m, only: target_water_c !< Import target water class
     implicit none                                                              !< Require explicit declaration of all variables
     save                                                                       !< Preserve module variables between procedure calls
@@ -105,6 +107,7 @@ module RT_m                                                                  !< 
         procedure :: check_Delta_t_RT                        !< Move Lagrangian particles under steady flux conditions
         procedure(solve_RT_trans_ideal_iface), deferred :: solve_RT_ideal_lump_Lagr_stat_flux   !< Deferred: solve RT 1D Lagrangian transient flux
         procedure(solve_RT_trans_ideal_iface), deferred :: solve_RT_lump_Lagr_stat_flux   !< Deferred: solve RT 1D lumped Eulerian stationary flux
+        procedure(solve_RT_trans_ideal_iface), deferred :: solve_RT_cons_Lagr_stat_flux   !< Deferred: solve RT 1D non-ideal consistent Lagrangian stationary flux
         procedure(solve_RT_trans_ideal_iface), deferred :: solve_RT_ideal_lump_Lagr_trans_flux   !< Deferred: solve RT 1D Lagrangian transient flux
         procedure(solve_RT_trans_ideal_iface), deferred :: solve_RT_ideal_lump_Euler_trans_flux  !< Deferred: solve RT 1D Eulerian transient flux
         procedure(solve_RT_trans_ideal_iface), deferred :: solve_RT_ideal_cons_Lagr_stat_flux    !< Deferred: solve RT 1D consistent Lagrangian stationary flux
@@ -165,6 +168,7 @@ module RT_m                                                                  !< 
         procedure :: introduce_particle                             !< Introduce new particle at injection points or boundaries
         procedure :: solve_RT_ideal_lump_Lagr_stat_flux => solve_RT_ideal_lump_Lagr_stat_flux_1D           !< Override: solve RT 1D Lagrangian stationary flux
         procedure :: solve_RT_lump_Lagr_stat_flux=>solve_RT_1D_lump_Lagr_stat_flux           !< Override: solve RT 1D Lagrangian stationary flux
+        procedure :: solve_RT_cons_Lagr_stat_flux=>solve_RT_1D_cons_Lagr_stat_flux           !< Override: solve RT 1D non-ideal consistent Lagrangian stationary flux
         procedure :: solve_RT_ideal_lump_Lagr_trans_flux=>solve_RT_ideal_lump_Lagr_trans_flux_1D          !< Override: solve RT 1D Lagrangian transient flux
         procedure :: solve_RT_ideal_lump_Euler_trans_flux=>solve_RT_ideal_lump_Euler_trans_flux_1D         !< Override: solve RT 1D Eulerian transient flux
         procedure :: solve_RT_ideal_cons_Lagr_stat_flux=>solve_RT_ideal_cons_Lagr_stat_flux_1D           !< Override: solve RT 1D consistent Lagrangian stationary flux
@@ -207,6 +211,7 @@ module RT_m                                                                  !< 
         procedure :: remap_mix_indices => remap_mix_indices_2D        !< Remap transport-local water indices to global chemistry water indices
         procedure :: solve_RT_ideal_lump_Lagr_stat_flux => solve_RT_ideal_lump_Lagr_stat_flux_2D         !< Get transport object for transient conditions
         procedure :: solve_RT_lump_Lagr_stat_flux => solve_RT_lump_Lagr_stat_flux_2D   !< 2D stub
+        procedure :: solve_RT_cons_Lagr_stat_flux => solve_RT_cons_Lagr_stat_flux_2D   !< 2D stub
         procedure :: solve_RT_ideal_lump_Lagr_trans_flux => solve_RT_ideal_lump_Lagr_trans_flux_2D   !< 2D stub
         procedure :: solve_RT_ideal_lump_Euler_trans_flux => solve_RT_ideal_lump_Euler_trans_flux_2D !< 2D stub
         procedure :: solve_RT_ideal_cons_Lagr_stat_flux => solve_RT_ideal_cons_Lagr_stat_flux_2D     !< 2D stub
@@ -273,6 +278,15 @@ module RT_m                                                                  !< 
         !>   Particles move at constant velocity determined by flow field.
         !>   Ideal solution and lumped chemistry assumed.
         subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
+            import RT_1D_transient_c
+            implicit none
+            class(RT_1D_transient_c) :: this
+            character(len=*), intent(in) :: dir !> directory for output file
+            character(len=*), intent(in) :: root !> root name for output file
+        end subroutine
+
+        !> @brief Solve 1D reactive transport, non-ideal speciation, consistent WMA, Lagrangian, stationary flux.
+        subroutine solve_RT_1D_cons_Lagr_stat_flux(this,dir,root)
             import RT_1D_transient_c
             implicit none
             class(RT_1D_transient_c) :: this
@@ -485,7 +499,7 @@ module RT_m                                                                  !< 
         !>   
         !>   Checks:
         !>   - CFL number: \f$ \text{CFL} = \frac{v \Delta t}{\Delta x} \leq 1 \f$
-        !>   - Diffusion number: \f$ D_n = \frac{D \Delta t}{\phi \Delta x^2} \leq 0.5 \f$
+        !>   - Von Neumann parameter: \f$ \beta = \frac{D \Delta t}{\phi \Delta x^2} \leq 0.5 \f$
         subroutine check_Delta_t_RT(this)
             implicit none
             class(RT_transient_c) :: this    
@@ -889,16 +903,19 @@ module RT_m                                                                  !< 
             integer(kind=4) :: c  !> column loop index
             integer(kind=4) :: idx_src !> linear index of source target water
             integer(kind=4) :: idx_dst !> linear index of destination target water
+            integer(kind=4) :: idx_bd  !> global water index of the right-boundary water of the current row
             type(aqueous_chemistry_c), allocatable :: aq_chem_exit(:) !> exit chemistry per row
+            integer(kind=4), allocatable :: id_exit(:) !> id of the exiting particle per row (as in 1D: the outflow boundary water takes it)
 
             Nx = this%transport%spatial_discr%get_num_cells(1)
             Ny = this%transport%spatial_discr%get_num_cells(2)
 
-            !> 1. Save chemistry of rightmost column (these particles exit the domain)
-            allocate(aq_chem_exit(Ny))
+            !> 1. Save chemistry and id of rightmost column (these particles exit the domain)
+            allocate(aq_chem_exit(Ny),id_exit(Ny))
             do r = 1, Ny
                 idx_src = r * Nx !> rightmost cell of row r
                 call aq_chem_exit(r)%copy_aq_chem(this%target_waters(idx_src)%aq_chem)
+                id_exit(r) = this%target_waters(idx_src)%id
                 ! print *, "Particle ", this%target_waters(idx_src)%id, &
                 !     " left the domain (row ", r, ")"
             end do
@@ -923,32 +940,28 @@ module RT_m                                                                  !< 
                 !> Column 1 of each row will be filled by introduce_particles
             end do
 
-            !> 3. Update right-boundary outflow waters (Neumann BC)
-            if (this%transport%BCs%labels(2) .eq. 2) then
-                do r = 1, this%chemistry%num_right_bd_waters
-                    ! print *, "  Neumann outflow: row", r, &
-                    !     ", bd_water index =", &
-                    !     this%chemistry%bd_waters_indices( &
-                    !     this%chemistry%num_left_bd_waters + &
-                    !     this%chemistry%num_right_bd_waters - r + 1)
-                    call this%chemistry%waters( &
-                        this%chemistry%bd_waters_indices( &
-                        this%chemistry%num_left_bd_waters + &
-                        this%chemistry%num_right_bd_waters - r + 1))%copy_aq_chem_Lagr( &
-                        aq_chem_exit(r))
+            !> 3. Update right-boundary outflow waters (same treatment as the 1D routine).
+            !>    Right boundary waters follow the left ones in bd_waters_indices, in top-to-bottom
+            !>    order (index num_left+1 = row Ny, ..., num_left+num_right = row 1), the convention
+            !>    of remap_mix_indices_2D.
+            do r = 1, this%chemistry%num_right_bd_waters
+                idx_bd = this%chemistry%bd_waters_indices( &
+                    this%chemistry%num_left_bd_waters + &
+                    this%chemistry%num_right_bd_waters - r + 1)
+                if (this%transport%BCs%labels(2) .eq. 2) then !> flux outflow BC: the boundary water IS the exited parcel
+                    call this%chemistry%waters(idx_bd)%copy_aq_chem_Lagr(aq_chem_exit(r))
                     !> the exiting parcel comes from the last column: that is its old reactive zone
-                    call this%chemistry%waters( &
-                        this%chemistry%bd_waters_indices( &
-                        this%chemistry%num_left_bd_waters + &
-                        this%chemistry%num_right_bd_waters - r + 1))%set_attributes_dep_rz()
-                    call this%chemistry%waters( &
-                        this%chemistry%bd_waters_indices( &
-                        this%chemistry%num_left_bd_waters + &
-                        this%chemistry%num_right_bd_waters - r + 1))%set_attributes_dep_mz()
-                end do
-            end if
+                    call this%chemistry%waters(idx_bd)%set_attributes_dep_rz()
+                    call this%chemistry%waters(idx_bd)%set_attributes_dep_mz()
+                else if (this%transport%BCs%labels(2) .eq. 1) then !> Dirichlet outflow BC: boundary water unchanged, old solid chemistry = exited parcel's
+                    call this%chemistry%waters(idx_bd)%set_solid_chemistry_old( &
+                        aq_chem_exit(r)%solid_chemistry)
+                end if
+                !> the outflow boundary water takes the exiting particle's id (as in 1D)
+                call this%chemistry%waters(idx_bd)%set_id(id_exit(r))
+            end do
 
-            deallocate(aq_chem_exit)
+            deallocate(aq_chem_exit,id_exit)
         end subroutine
 
         subroutine move_particles_stat_flux_EC_1D(this,k)
@@ -1332,17 +1345,20 @@ module RT_m                                                                  !< 
                 !> Copy chemistry from left boundary water into target_water at column 1
                 call this%target_waters(idx)%aq_chem%copy_aq_chem_Lagr( &
                     this%chemistry%waters(this%chemistry%bd_waters_indices(bd_idx)))
+                !> the new parcel takes the boundary water's id (as in 1D)
+                call this%target_waters(idx)%set_id( &
+                    this%chemistry%waters(this%chemistry%bd_waters_indices(bd_idx))%id)
                 !> old solid chemistry = the boundary water's (previous-step state of the inflow water type's zone)
                 call this%target_waters(idx)%aq_chem%set_attributes_dep_rz()
                 call this%target_waters(idx)%aq_chem%set_attributes_dep_mz()
                 if (this%transport%spatial_discr%targets_flag .eq. 1) then !> edge-centered
                     this%target_waters(idx)%aq_chem%volume = &
-                        this%target_waters(idx)%aq_chem%volume / 2d0
+                        this%target_waters(idx + 1)%aq_chem%volume / 2d0
                 end if
-                !> Assign unique ID
-                call this%target_waters(idx)%set_id( &
-                    this%chemistry%num_target_waters + &
-                    (k - 1) * this%transport%spatial_discr%get_num_cells(2) + i)
+                !> New unique id for the boundary water (as in 1D: num_waters+k, here one per row):
+                !> never collides with the initial ids 1..num_waters
+                call this%chemistry%waters(this%chemistry%bd_waters_indices(bd_idx))%set_id( &
+                    this%chemistry%num_waters + (k - 1) * this%chemistry%num_left_bd_waters + i)
                 ! print *, "  Introduce row", i, ": bd_water(", &
                 !     this%chemistry%bd_waters_indices(bd_idx), &
                 !     ") -> target_water(", idx, "), new id =", &
@@ -1352,12 +1368,13 @@ module RT_m                                                                  !< 
             end do
         end subroutine
 
-        subroutine set_target_waters(this,mesh,Lagr_flag,BCs,dir,root)
+        subroutine set_target_waters(this,mesh,Lagr_flag,BCs,porosity,dir,root)
             implicit none
             class(RT_c) :: this !> chemistry object
             class(spatial_discr_c), intent(in) :: mesh !> mesh object ( we assume it has targets defined )
             logical, intent(in) :: Lagr_flag !> flag indicating if Lagrangian method is used
             integer(kind=4), intent(in) :: BCs(:) !> flag indicating if Dirichlet BCs are used
+            real(kind=8), intent(in) :: porosity(:) !> cell porosities (volumes of the target waters and solids)
             character(len=*), intent(in) :: dir !> directory for output file
             character(len=*), intent(in) :: root !> root name for output file
             integer(kind=4) :: i !> loop index for domain waters
@@ -1597,6 +1614,21 @@ module RT_m                                                                  !< 
                         call this%target_waters_init(i)%set_pos(this%target_waters(i)%pos) !< Assign spatial coordinates from mesh target to domain target water i (initial state), ensuring consistent positioning
                         ! call this%target_waters_old(i)%set_pos(this%target_waters(i)%pos) !< Assign spatial coordinates from mesh target to domain target water i (initial state), ensuring consistent positioning
                     end do !< End loop over target waters
+                    !> Volumes of the target waters and target solids (1D Eulerian and radial meshes). The bulk
+                    !> volume of a cell is its length times the cross-sectional area (1 by default) on a 1D
+                    !> Eulerian mesh, and the pore volume divided by the porosity on a radial mesh (its cell_vol
+                    !> is the pore volume the radii were built with). Water volume = porosity * bulk volume
+                    !> (i.e. cell_vol on a radial mesh), solid volume = (1-porosity) * bulk volume. Cell-centred
+                    !> FD: target i = cell i. Edge-centred FD: node i holds half of each adjacent cell, so the
+                    !> first and last targets hold half a cell. Same rule for the Eulerian and Lagrangian approaches.
+                    select type (mesh)
+                    class is (mesh_1D_Euler_homog_c)
+                        call set_cell_volumes()
+                    class is (mesh_1D_Euler_heterog_c)
+                        call set_cell_volumes()
+                    class is (spatial_discr_rad_c)
+                        call set_cell_volumes()
+                    end select
                     !> Zone waters (within-zone sub-mixtures of the by-zones mixers) and their scratch solids: one per
                     !> (target water, reactive zone). Sized here because num_target_waters is only final at this
                     !> point (the boundary waters may have just been added above).
@@ -1621,6 +1653,60 @@ module RT_m                                                                  !< 
                     !     close(iunit)
                     ! end block
                     
+        contains
+            !> Pore volume of each target water and solid volume of each target solid (see the comment at
+            !> the call). Mesh lengths are in metres, so the cell volumes are in m^3; the volume attribute of
+            !> the local chemistries is in litres (consistent with the mol/L concentrations), hence the factor
+            !> 1000 L/m^3. Written through the aq_chem pointer, so the chemistry waters themselves are updated.
+            subroutine set_cell_volumes()
+                implicit none
+                real(kind=8), parameter :: L_per_m3=1d3 !> litres per cubic metre
+                integer(kind=4) :: it !> target index (target water / target solid / mesh target)
+                integer(kind=4) :: num_cells !> number of cells
+                real(kind=8) :: vol_wat !> pore volume of target it [m^3]
+                real(kind=8) :: vol_sol !> solid volume of target it [m^3]
+                num_cells=mesh%Num_targets-mesh%targets_flag
+                if (size(porosity)<num_cells) error stop "set_target_waters: porosity array smaller than number of cells"
+                do it=1,max(this%chemistry%num_target_waters,this%chemistry%num_target_solids)
+                    if (it>mesh%Num_targets) exit
+                    if (mesh%targets_flag.eq.0) then !> cell-centred: target it = cell it
+                        vol_wat=porosity(it)*bulk_vol(it)
+                        vol_sol=(1d0-porosity(it))*bulk_vol(it)
+                    else !> edge-centred: node it = half of cell it-1 (if it>1) + half of cell it (if it<Num_targets)
+                        vol_wat=0d0
+                        vol_sol=0d0
+                        if (it>1) then
+                            vol_wat=vol_wat+0.5d0*porosity(it-1)*bulk_vol(it-1)
+                            vol_sol=vol_sol+0.5d0*(1d0-porosity(it-1))*bulk_vol(it-1)
+                        end if
+                        if (it<mesh%Num_targets) then
+                            vol_wat=vol_wat+0.5d0*porosity(it)*bulk_vol(it)
+                            vol_sol=vol_sol+0.5d0*(1d0-porosity(it))*bulk_vol(it)
+                        end if
+                    end if
+                    if (it<=this%chemistry%num_target_waters) then
+                        call this%target_waters(it)%aq_chem%set_volume(vol_wat*L_per_m3)
+                        call this%target_waters_init(it)%aq_chem%set_volume(vol_wat*L_per_m3)
+                    end if
+                    if (it<=this%chemistry%num_target_solids) then
+                        call this%chemistry%target_solids(it)%set_volume(vol_sol*L_per_m3)
+                        call this%chemistry%target_solids_init(it)%set_volume(vol_sol*L_per_m3)
+                    end if
+                end do
+            end subroutine
+
+            !> Bulk volume of cell ic [m^3]
+            function bulk_vol(ic) result(vol)
+                implicit none
+                integer(kind=4), intent(in) :: ic !> cell index
+                real(kind=8) :: vol
+                select type (mesh)
+                class is (spatial_discr_rad_c)
+                    vol=mesh%cell_vol/porosity(ic) !> radial cell_vol is the pore volume
+                class default
+                    vol=mesh%get_cell_size(ic)*mesh%cross_area
+                end select
+            end function
         end subroutine
         
         !> \brief Remap transport-local water indices to global chemistry water indices
@@ -1730,18 +1816,21 @@ module RT_m                                                                  !< 
             select type (this)
             class is (RT_2D_transient_c)
                 if (this%transport%Lagr_flag) then
-                    !> The isochronal travel time from the injection (left) boundary computed here
-                    !> assumes a cell-centred scheme (targets_flag==0): the centre of column j lies at
-                    !> (2j-1)/2 cells downstream of the inlet, so its travel time is Delta_t*(2j-1)/2.
-                    !> Edge-centred schemes (targets_flag==1) place targets on cell interfaces and would
-                    !> require a different expression, so they are not handled here.
+                    !> The time used by the kinetic rate time-scaling (rate * a_L * time**(-m)) is the
+                    !> time it takes a water particle to reach the position of the target solid from
+                    !> the leftmost (injection) boundary. Isochronal cell-centred mesh (targets_flag==0):
+                    !> each column is traversed in one time step and the target solid of column j sits
+                    !> at its centre, (2j-1)/2 cells downstream of the inlet, so the time is
+                    !> Delta_t*(2j-1)/2 (depends on the column only). Edge-centred schemes
+                    !> (targets_flag==1) place targets on cell interfaces and would require a different
+                    !> expression, so they are not handled here.
                     if (this%transport%spatial_discr%targets_flag==0) then !< cell-centred scheme only
-                        Delta_t=this%transport%time_discr%get_Delta_t() !< Update target water positions based on transport time discretization and time step size for Lagrangian method
+                        Delta_t=this%transport%time_discr%get_Delta_t() !< isochronal time step (one column per step)
                         Nx=this%transport%spatial_discr%get_num_cells(1)
                         Ny=this%transport%spatial_discr%get_num_cells(2)
-                        do i=1,Ny !< Loop over all target waters to update positions
+                        do i=1,Ny !< Loop over all target solids
                             do j=1,Nx
-                                call this%chemistry%target_solids((i-1)*Nx+j)%set_time(Delta_t*(2*j-1)/2d0) !< Update target solid arrival time assuming isochronal cell-centred mesh
+                                call this%chemistry%target_solids((i-1)*Nx+j)%set_time(Delta_t*(2*j-1)/2d0) !< time for a water particle to reach the centre of column j from the left boundary
                                 !print *, "Updated target solid ", (i-1)*Nx+j, " time to ", this%chemistry%target_solids((i-1)*Nx+j)%time
                             end do
                         end do
@@ -1798,6 +1887,12 @@ module RT_m                                                                  !< 
             class(RT_2D_transient_c) :: this
             character(len=*), intent(in) :: dir, root
             error stop "solve_RT_lump_Lagr_stat_flux not applicable for 2D"
+        end subroutine
+
+        subroutine solve_RT_cons_Lagr_stat_flux_2D(this, dir, root)
+            class(RT_2D_transient_c) :: this
+            character(len=*), intent(in) :: dir, root
+            error stop "solve_RT_cons_Lagr_stat_flux not applicable for 2D"
         end subroutine
 
 end module RT_m

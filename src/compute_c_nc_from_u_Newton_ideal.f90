@@ -2,8 +2,8 @@
 !> \brief Computes variable activity species concentrations from component concentrations using Newton-Raphson method
 !> \details This subroutine solves the nonlinear speciation problem for ideal solutions with a log-space
 !> Newton-Raphson algorithm globalised by an Armijo backtracking line search (the scheme of
-!> Newton_EI_eq_ideal), with stagnation detection, best-solution tracking and a round-off-level
-!> convergence criterion. Given component concentrations and an initial guess for primary species, it
+!> Newton_EI_eq_ideal), with stagnation detection, best-solution tracking and the CV_params
+!> convergence tolerances. Given component concentrations and an initial guess for primary species, it
 !> computes variable activity species concentrations by iteratively solving:
 !> \f[
 !> \mathbf{r}(\mathbf{c}_1) = \mathbf{U}_1 \mathbf{c}_1 + \mathbf{U}_2 \cdot \mathbf{c}_{2,v} - \mathbf{u} = \mathbf{0}
@@ -32,57 +32,41 @@
 !> **Globalisation — Armijo backtracking line search** (no Levenberg-Marquardt damping): the step length
 !> \f$\alpha\f$ along \f$\Delta\mathbf{p}\f$ is chosen by backtracking (\f$\alpha = 1, 1/2, 1/4, \ldots\f$,
 !> at most `max_LS_tries` trials) on the merit function
-!> \f$\phi(\alpha)=\tfrac12\|\mathbf{W}\mathbf{r}(\mathbf{p}+\alpha\Delta\mathbf{p})\|_2^2\f$,
-!> \f$\mathbf{W}=\mathrm{diag}(1/\rho_i)\f$ with \f$\rho_i\f$ the round-off bound of each component residual at
-!> the current iterate (frozen during the line search; see the convergence criterion below), until the
-!> sufficient-decrease condition \f$\phi(\alpha)\le\phi(0)+c\,\alpha\,\phi'(0)\f$, \f$c=10^{-4}\f$, holds, where
-!> \f$\phi'(0)=(\mathbf{W}\mathbf{r})^T\mathbf{W}\mathbf{J}_p\Delta\mathbf{p}\f$ (\f$=-\|\mathbf{W}\mathbf{r}\|_2^2\f$
-!> for the exact Newton direction). The weighting makes the merit function measure exactly what the
-!> convergence test requires: with the plain \f$\tfrac12\|\mathbf{r}\|_2^2\f$ the residuals of the large
-!> components, once at round-off level, are pure noise that hides the progress still needed on a small
-!> component (e.g. a 1e-6 total next to 1 M totals), so that only half steps get accepted and the
-!> iteration crawls linearly. Before the line search \f$\Delta\mathbf{p}\f$ is scaled uniformly so that
+!> \f$\phi(\alpha)=\tfrac12\|\mathbf{r}(\mathbf{p}+\alpha\Delta\mathbf{p})\|_2^2\f$
+!> until the sufficient-decrease condition \f$\phi(\alpha)\le\phi(0)+c\,\alpha\,\phi'(0)\f$, \f$c=10^{-4}\f$,
+!> holds, where \f$\phi'(0)=\mathbf{r}^T\mathbf{J}_p\Delta\mathbf{p}\f$ (\f$=-\|\mathbf{r}\|_2^2\f$ for the
+!> exact Newton direction). Before the line search \f$\Delta\mathbf{p}\f$ is scaled uniformly so that
 !> \f$\|\Delta\mathbf{p}\|_\infty\le\f$ `max_dp` decades (direction preserved, \f$\phi'(0)\f$ re-evaluated).
 !> If the solve fails, the Newton direction is not a descent direction (\f$\phi'(0)\ge0\f$) or its line
-!> search fails, the steepest-descent direction \f$-\mathbf{J}_p^T\mathbf{W}^2\mathbf{r}\f$ of \f$\phi\f$ is tried once.
+!> search fails, the steepest-descent direction \f$-\mathbf{J}_p^T\mathbf{r}\f$ of \f$\phi\f$ is tried once.
 !> If no step is accepted the iterate is kept and the iteration counts as stagnated at once (repeating it
 !> would give the same result).
 !>
-!> **Convergence criterion (the strictest achievable in double precision).** The iterate is accepted when
-!> every component residual lies within the rigorous round-off bound of its own evaluation:
+!> **Convergence criterion (CV_params tolerances, as in Newton_EI_eq_ideal).** The iterate is accepted
+!> when its residual satisfies the arithmetic AND the logarithmic tolerances,
 !> \f[
-!>   |r_i| \le \rho_i = (n_v+1)\,\varepsilon\,\Bigl(|u_i| + \sum_j |U_{ij}|\,c_j\Bigr)
-!>                      + \sum_{j>n_p} |U_{ij}|\,c_j\,\delta_j ,
+!>   \|\mathbf{r}\|_\infty < \varepsilon_{\mathrm{abs}} \;\wedge\;
+!>   \|\mathbf{r}\|_\infty < \varepsilon_{\mathrm{rel}}\,u_s \;\wedge\;
+!>   \log_{10}\|\mathbf{r}\|_\infty < \varepsilon^{\log}_{\mathrm{abs}} \;\wedge\;
+!>   \log_{10}\|\mathbf{r}\|_\infty - \log_{10}u_s < \varepsilon^{\log}_{\mathrm{rel}},
+!>   \qquad u_s=\max(\|\mathbf{u}\|_\infty,\varepsilon_{\mathrm{mach}}),
 !> \f]
-!> where \f$\varepsilon\f$ = `epsilon(1d0)`, the first term is the forward-error bound of the
-!> \f$(n_v+1)\f$-term inner product forming \f$r_i\f$ (Higham, Accuracy and Stability of Numerical
-!> Algorithms, eq. 3.5; any summation order) and \f$\delta_j\f$ bounds the relative round-off of the
-!> mass-action evaluation of secondary species \f$j\f$, \f$c_j = 10^{e_j}\f$,
-!> \f$ e_j = \sum_k S^*_{jk}(\log_{10}c_{1,k} + \log_{10}\gamma_k) + \log_{10}K^*_j - \log_{10}\gamma_j \f$:
-!> \f[
-!>   \delta_j = \varepsilon\Bigl[1 + \ln(10)\,(n_p+3)\Bigl(\sum_k |S^*_{jk}|\,(|\log_{10}c_{1,k}| + |\log_{10}\gamma_k|)
-!>              + |\log_{10}K^*_j| + |\log_{10}\gamma_j|\Bigr)\Bigr]
-!> \f]
-!> (\f$n_p\f$ logarithms, an \f$(n_p+2)\f$-term sum and one exponentiation, each accurate to one ulp;
-!> \f$\varepsilon = 2u\f$ makes every bound conservative by a factor 2). A point whose exact residual
-!> vanishes has a computed residual within \f$\rho\f$, so no stricter criterion can be met reliably,
-!> while any looser one accepts a residual the arithmetic can still resolve. The CV_params tolerances
-!> (abs_tol, rel_tol and their logarithmic versions) are therefore not used here. A component whose
-!> total is exactly zero has no root at finite concentrations (the species carrying it must vanish);
-!> for it the bound is widened to `CV_params%zero`\f$\cdot\sum_j|U_{ij}|\f$, i.e. its species are accepted
-!> as absent once they are below the numerically-zero concentration.
+!> (an exactly zero residual is converged), with the relative tests scaled by the component totals
+!> \f$\mathbf{u}\f$ being matched. There is no round-off safeguard: tolerances the arithmetic cannot
+!> resolve (e.g. an absolute tolerance below one ulp of the largest total) are not met and the call ends
+!> through the iteration budget or the stagnation detection with `CV_flag = .false.`.
 !>
 !> Robustness features:
-!> - Best-solution tracking: the iterate with the smallest \f$\max_i |r_i|/\rho_i\f$ is kept (over the
+!> - Best-solution tracking: the iterate with the smallest \f$\|\mathbf{r}\|_\infty\f$ is kept (over the
 !>   whole call, perturbation retry included) and returned if convergence fails
 !> - Stagnation detection: `n_stag_max` consecutive iterations without a `stag_rtol` relative decrease of
-!>   the normalised residual \f$\max_i |r_i|/\rho_i\f$, or one iteration in which no step could be accepted
+!>   \f$\|\mathbf{r}\|_\infty\f$, or one iteration in which no step could be accepted
 !> - Perturbation retry: on iteration-budget exhaustion or stagnation, restart once from the geometric
 !>   mean (log-space midpoint) of the initial guess and the best iterate,
 !>   \f$ c_{1,j}^{\text{retry}} = \sqrt{\max(c_{1,j}^{\text{ig}},\,\texttt{tiny}) \cdot \max(c_{1,j}^{\text{best}},\,\texttt{tiny})} \f$,
 !>   resetting the iteration and stagnation counters. A second exhaustion/stagnation returns the best
-!>   iterate (re-speciated for consistency) with `CV_flag = .false.`: a residual above the round-off
-!>   bound is never accepted as converged.
+!>   iterate (re-speciated for consistency) with `CV_flag = .false.`: a residual outside the tolerances
+!>   is never accepted as converged.
 !>
 !> \param[in,out] this Aqueous chemistry class object; on exit its primary and secondary variable
 !>                     activity concentrations are those of the returned conc_nc
@@ -132,32 +116,25 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
     integer(kind=4), parameter :: max_LS_tries = 10    !< Maximum number of line-search trials per direction (\f$\alpha_{\min} = 2^{-9}\f$) [-]
     real(kind=8), parameter :: c_armijo = 1d-4         !< Armijo sufficient-decrease constant \f$c\f$ [-]
     logical :: step_accepted                           !< Flag: .true. if the line search accepted a step
-    real(kind=8) :: phi0                               !< Merit function \f$\phi(0)=\tfrac12\|\mathbf{W}\mathbf{r}\|_2^2\f$ at the current iterate
-    real(kind=8) :: dphi0                              !< \f$\phi'(0)=(\mathbf{W}\mathbf{r})^T\mathbf{W}\mathbf{J}_p\Delta\mathbf{p}\f$: directional derivative of \f$\phi\f$ along the direction actually used (must be < 0)
+    real(kind=8) :: phi0                               !< Merit function \f$\phi(0)=\tfrac12\|\mathbf{r}\|_2^2\f$ at the current iterate
+    real(kind=8) :: dphi0                              !< \f$\phi'(0)=\mathbf{r}^T\mathbf{J}_p\Delta\mathbf{p}\f$: directional derivative of \f$\phi\f$ along the direction actually used (must be < 0)
     real(kind=8) :: phi_trial                          !< Merit function \f$\phi(\alpha)\f$ at the trial point
-    real(kind=8), allocatable :: w_res(:)              !< Merit weights \f$1/\rho_i\f$ at the current iterate (n_p)
-    real(kind=8), allocatable :: w2r(:)                !< \f$\mathbf{W}^2\mathbf{r}\f$: gradient factor of \f$\phi\f$ (n_p)
     real(kind=8), allocatable :: conc_nc_save(:)       !< Saved concentrations for line-search rollback (n_v)
-!> Round-off floor convergence criterion
-    real(kind=8) :: eps_d                               !< Machine epsilon epsilon(1d0) = 2u [-]
-    real(kind=8) :: zero_tol                            !< Numerically-zero concentration (CV_params%zero), for components with exactly zero total
-    real(kind=8), allocatable :: res_floor(:)          !< Round-off bound \f$\rho_i\f$ of each component residual at the current iterate (n_p)
-    real(kind=8) :: res_ratio                           !< \f$\max_i |r_i|/\rho_i\f$ at the current iterate: converged iff <= 1 [-]
-    real(kind=8), allocatable :: abs_comp_mat(:,:)     !< \f$|\mathbf{U}|\f$ (n_p x n_v)
-    real(kind=8), allocatable :: abs_U2(:,:)           !< \f$|\mathbf{U}_2|\f$ (n_p x n_e)
-    real(kind=8), allocatable :: abs_Se_star(:,:)      !< \f$|\mathbf{S}^*_{e,v,1}|\f$ (n_e x n_p)
-    real(kind=8), allocatable :: abs_logK_star(:)      !< \f$|\log_{10}\mathbf{K}^*|\f$ (n_e)
-    real(kind=8), allocatable :: abs_log_gamma_1(:)    !< \f$|\log_{10}\gamma|\f$ of the primary species (n_p)
-    real(kind=8), allocatable :: abs_log_gamma_2(:)    !< \f$|\log_{10}\gamma|\f$ of the secondary variable activity species (n_e)
-    real(kind=8), allocatable :: row_sum_abs_U(:)      !< \f$\sum_j |U_{ij}|\f$ (n_p)
-    logical, allocatable :: zero_comp(:)               !< Component total exactly zero (n_p)
+!> Convergence criterion (CV_params tolerances)
+    real(kind=8) :: eps_d                               !< Machine epsilon epsilon(1d0) [-]
+    real(kind=8) :: abs_tol                             !< Absolute convergence tolerance (cached from CV_params)
+    real(kind=8) :: rel_tol                             !< Relative convergence tolerance (cached from CV_params)
+    real(kind=8) :: log_abs_tol                         !< Log absolute tolerance (cached from CV_params)
+    real(kind=8) :: log_rel_tol                         !< Log relative tolerance (cached from CV_params)
+    real(kind=8) :: u_scale                             !< Relative-tolerance scale \f$\max(\|\mathbf{u}\|_\infty,\varepsilon_{\mathrm{mach}})\f$ (loop invariant)
+    real(kind=8) :: res_norm                            !< \f$\|\mathbf{r}\|_\infty\f$ at the current iterate
 !> Stagnation detection and best-solution tracking variables
     real(kind=8), allocatable :: conc_nc_best(:)       !< Best concentrations found across all iterations (n_v)
-    real(kind=8) :: best_res_ratio                     !< Smallest \f$\max_i |r_i|/\rho_i\f$ encountered
-    real(kind=8) :: res_ratio_prev                     !< Reference normalised residual for the stagnation test (last value that improved by at least stag_rtol)
+    real(kind=8) :: best_res_norm                      !< Smallest \f$\|\mathbf{r}\|_\infty\f$ encountered
+    real(kind=8) :: res_norm_prev                      !< Reference residual norm for the stagnation test (last value that improved by at least stag_rtol)
     integer(kind=4) :: n_stag                          !< Counter of consecutive stagnation iterations; set to n_stag_max at once when no step could be accepted [-]
     integer(kind=4), parameter :: n_stag_max = 20      !< Max allowed stagnation iterations before the perturbation retry / exit [-]
-    real(kind=8), parameter :: stag_rtol = 1d-3        !< Relative tolerance: stagnation if the normalised residual does not fall below \f$(1 - \text{stag\_rtol})\f$ times its reference [-]
+    real(kind=8), parameter :: stag_rtol = 1d-3        !< Relative tolerance: stagnation if the residual norm does not fall below \f$(1 - \text{stag\_rtol})\f$ times its reference [-]
     logical :: retry_applied                            !< Whether the perturbation retry has been attempted (at most once per call) [-]
     logical :: skip_eval                                !< Skip residual/secondary recomputation after an accepted step (reuse the trial evaluation)
 !> Cached loop-invariant parameters (avoid repeated deep struct dereferences per iteration)
@@ -174,35 +151,25 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
     if (n_v/=n_p+n_e) error stop "compute_c_nc_from_u_Newton_ideal: num_var_act_species /= num_prim_species + num_eq_reactions"
     !> Cache loop-invariant parameters from deep struct dereferences
     niter_max=this%solid_chemistry%reactive_zone%CV_params%niter_max !< Cache max Newton iterations
-    zero_tol=this%solid_chemistry%reactive_zone%CV_params%zero       !< Numerically-zero concentration
+    abs_tol=this%solid_chemistry%reactive_zone%CV_params%abs_tol     !< Cache absolute tolerance
+    rel_tol=this%solid_chemistry%reactive_zone%CV_params%rel_tol     !< Cache relative tolerance
+    log_abs_tol=this%solid_chemistry%reactive_zone%CV_params%log_abs_tol !< Cache log absolute tolerance
+    log_rel_tol=this%solid_chemistry%reactive_zone%CV_params%log_rel_tol !< Cache log relative tolerance
     eps_d=epsilon(1d0)                                 !< Cache machine epsilon
+    u_scale=max(maxval(abs(conc_comp)),eps_d)          !< Relative-tolerance scale: the component totals being matched (never zero)
     !> Cache component matrix slices (avoid repeated deep dereference + slicing each iteration)
     comp_mat=this%solid_chemistry%reactive_zone%speciation_alg%comp_mat !< Cache full component matrix
     U1=comp_mat(:,1:n_p) !< Primary species slice
     U2=comp_mat(:,n_p+1:n_v) !< Secondary species slice
-    !> Loop-invariant factors of the round-off bound
-    abs_comp_mat=abs(comp_mat)
-    abs_U2=abs(U2)
-    allocate(row_sum_abs_U(n_p),zero_comp(n_p))
-    do i=1,n_p
-        row_sum_abs_U(i)=sum(abs_comp_mat(i,:))
-        zero_comp(i)=(conc_comp(i)==0d0)
-    end do
     log_gamma_var_act=this%get_log_gamma_var_act()     !< Retrieve \f$ \log_{10}(\gamma_i) \f$ for all variable activity species (zero for aqueous species)
-    abs_log_gamma_1=abs(log_gamma_var_act(1:n_p))
-    abs_log_gamma_2=abs(log_gamma_var_act(n_p+1:n_v))
-    if (n_e>0) then
+    if (n_e>0) then                                    !< Mass-action data of the secondary species (used by compute_c2v_from_c1_ideal)
         if (.not. allocated(this%solid_chemistry%reactive_zone%speciation_alg%Se_nc_1_star)) &
             error stop "compute_c_nc_from_u_Newton_ideal: Se_nc_1_star not allocated"
         if (.not. allocated(this%logK_star)) error stop "compute_c_nc_from_u_Newton_ideal: logK_star not allocated"
         if (size(this%logK_star)/=n_e) error stop "compute_c_nc_from_u_Newton_ideal: size(logK_star) /= num_eq_reactions"
-        abs_Se_star=abs(this%solid_chemistry%reactive_zone%speciation_alg%Se_nc_1_star)
-        abs_logK_star=abs(this%logK_star)
-    else
-        allocate(abs_Se_star(0,n_p),abs_logK_star(0))
     end if
-    !> Allocate residual vectors (n_p), Jacobian (n_e x n_p) and round-off bound (n_p)
-    allocate(residual(n_p),residual_trial(n_p),dc2v_dc1(n_e,n_p),res_floor(n_p))
+    !> Allocate residual vectors (n_p) and Jacobian (n_e x n_p)
+    allocate(residual(n_p),residual_trial(n_p),dc2v_dc1(n_e,n_p))
     !> Allocate log-space Newton arrays: log concentrations, step, Jacobian matrices (n_p x n_p), equilibration and pivots
     allocate(log_c1(n_p),Delta_p(n_p),mat_lin_syst_p(n_p,n_p),mat_lin_syst_eq(n_p,n_p),col_scale(n_p),ipiv_dgesv(n_p))
     !> Allocate line search state-save array (n_v) and best-solution tracker (n_v)
@@ -210,8 +177,8 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
 
     niter=0                                            !< Reset iteration counter
     n_stag=0                                           !< Reset stagnation counter
-    res_ratio_prev=huge(1d0)                           !< Initialize reference normalised residual to machine-maximum so first iterate always improves
-    best_res_ratio=huge(1d0)                           !< Initialize best normalised residual to machine-maximum
+    res_norm_prev=huge(1d0)                            !< Initialize reference residual norm to machine-maximum so first iterate always improves
+    best_res_norm=huge(1d0)                            !< Initialize best residual norm to machine-maximum
     retry_applied=.false.                              !< Perturbation retry not yet attempted
     skip_eval=.false.                                  !< No accepted step yet; must compute residual
 
@@ -227,10 +194,9 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
                 call perturbation_retry()               !< Restart once from the geometric mean of the initial guess and the best iterate
                 cycle newton_loop                       !< Restart Newton loop with perturbed initial guess
             end if                                      !< End retry guard
-            call finish_with_best()                     !< Return the best iterate (CV_flag stays .false.: above the round-off bound)
+            call finish_with_best()                     !< Return the best iterate (CV_flag stays .false.: outside the tolerances)
             if (sim_num_time_steps<=spec_fail_print_max_steps) &  !< Silent in long simulations (more than spec_fail_print_max_steps time steps)
-                print *, "Too many Newton iterations in speciation, best residual =", best_res_ratio, &
-                " times its round-off bound"            !< Report failure
+                print *, "Too many Newton iterations in speciation, best ||r||_inf =", best_res_norm  !< Report failure
             exit newton_loop                            !< Leave Newton loop
         end if                                          !< End max-iteration guard
     !> Compute secondary species and residual (skipped if reusing the accepted line-search evaluation)
@@ -242,20 +208,22 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
             residual=-conc_comp                         !< Initialise with \f$-\mathbf{u}\f$
             call dgemv('N',n_p,n_v,1d0,comp_mat,n_p,conc_nc,1,1d0,residual,1)  !< \f$ \mathbf{r} = \mathbf{U}\mathbf{c}_{nc} - \mathbf{u} \f$ via BLAS (no temporary)
         end if                                          !< End skip_eval check
-    !> Round-off bound of each component residual at this iterate, the merit weights and the normalised residual
-        call compute_res_floor(conc_nc,res_floor)
-        w_res=1d0/max(res_floor,tiny(1d0))             !< \f$1/\rho_i\f$ (frozen during this iteration's line search)
-        res_ratio=maxval(abs(residual)*w_res)          !< \f$\max_i |r_i|/\rho_i\f$
-    !> Track best solution: keep the iterate with the smallest normalised residual
-        if (res_ratio<best_res_ratio) then
-            best_res_ratio=res_ratio
+        res_norm=maxval(abs(residual))                 !< \f$\|\mathbf{r}\|_\infty\f$
+    !> Track best solution: keep the iterate with the smallest residual norm
+        if (res_norm<best_res_norm) then
+            best_res_norm=res_norm
             conc_nc_best=conc_nc
         end if
-    !> Convergence check: every component residual within the round-off bound of its own evaluation
-        if (res_ratio<=1d0) then
-            CV_flag=.true.                             !< Mark as converged
-            exit newton_loop                            !< Leave Newton loop — converged
-        end if                                          !< End convergence check
+    !> Convergence check (CV_params tolerances): arithmetic (abs AND rel) AND logarithmic (log-abs AND
+    !> log-rel) tests on ||r||_inf, the relative ones scaled by u_scale; an exactly zero residual is
+    !> converged (the logarithmic tests are undefined for it). No round-off safeguard.
+        if (res_norm==0d0) then
+            CV_flag=.true.
+        else
+            CV_flag=(res_norm<abs_tol .and. res_norm<rel_tol*u_scale) .and. &
+                (log10(res_norm)<log_abs_tol .and. (log10(res_norm)-log10(u_scale))<log_rel_tol)
+        end if
+        if (CV_flag) exit newton_loop                  !< Leave Newton loop — converged
     !> Compute Jacobian \f$ \partial\mathbf{c}_{2,v}/\partial\mathbf{c}_1 \f$ analytically for ideal solution
         call this%compute_dc2v_dc1_ideal(conc_nc(1:n_p),conc_nc(n_p+1:n_v),dc2v_dc1)
     !> Assemble log-space Jacobian: \f$ J_p(:,j) = \ln(10)\,c_{1,j}\,(\mathbf{U}_1 + \mathbf{U}_2\,\partial\mathbf{c}_{2,v}/\partial\mathbf{c}_1)_{:,j} \f$
@@ -284,21 +252,20 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
             sing_flag=any(Delta_p/=Delta_p) .or. maxval(abs(Delta_p))>1d20  !< NaN (x/=x) + overflow check
         end if                                          !< End dgesv-success guard
         use_sd=sing_flag                               !< Unusable Newton step: start directly with steepest descent
-        w2r=w_res**2*residual                          !< \f$\mathbf{W}^2\mathbf{r}\f$
-        if (use_sd) Delta_p=-matmul(w2r,mat_lin_syst_p)  !< \f$-\mathbf{J}_p^T\mathbf{W}^2\mathbf{r}\f$
+        if (use_sd) Delta_p=-matmul(residual,mat_lin_syst_p)  !< \f$-\mathbf{J}_p^T\mathbf{r}\f$
         dir_loop: do i_dir=1,2                         !< At most two directions: Newton, then steepest descent
-            dphi0=dot_product(w2r,matmul(mat_lin_syst_p,Delta_p))  !< \f$\phi'(0)=(\mathbf{W}\mathbf{r})^T\mathbf{W}\mathbf{J}_p\Delta\mathbf{p}\f$ (descent iff < 0)
+            dphi0=dot_product(residual,matmul(mat_lin_syst_p,Delta_p))  !< \f$\phi'(0)=\mathbf{r}^T\mathbf{J}_p\Delta\mathbf{p}\f$ (descent iff < 0)
             if (dphi0>=0d0) then                       !< Not a descent direction: Armijo cannot be satisfied
-                if (use_sd) exit dir_loop              !< \f$\mathbf{J}_p^T\mathbf{W}^2\mathbf{r}=0\f$ to round-off: stationary point of \f$\phi\f$, no step possible
+                if (use_sd) exit dir_loop              !< \f$\mathbf{J}_p^T\mathbf{r}=0\f$ to round-off: stationary point of \f$\phi\f$, no step possible
                 use_sd=.true.                          !< Switch to steepest descent
-                Delta_p=-matmul(w2r,mat_lin_syst_p)    !< \f$-\mathbf{J}_p^T\mathbf{W}^2\mathbf{r}\f$
+                Delta_p=-matmul(residual,mat_lin_syst_p)  !< \f$-\mathbf{J}_p^T\mathbf{r}\f$
                 cycle dir_loop                         !< Re-check descent with the new direction
             end if                                      !< End descent check
         !> Uniform step bounding: scale \f$\Delta\mathbf{p}\f$ so that \f$\|\Delta\mathbf{p}\|_\infty \le \text{max\_dp}\f$ (preserves direction)
             scale_factor=maxval(abs(Delta_p))
             if (scale_factor>max_dp) Delta_p=Delta_p*(max_dp/scale_factor)
-            phi0=5d-1*sum((w_res*residual)**2)         !< \f$\phi(0)\f$
-            dphi0=dot_product(w2r,matmul(mat_lin_syst_p,Delta_p))  !< \f$\phi'(0)\f$ of the (possibly rescaled) direction actually used
+            phi0=5d-1*sum(residual**2)                 !< \f$\phi(0)\f$
+            dphi0=dot_product(residual,matmul(mat_lin_syst_p,Delta_p))  !< \f$\phi'(0)\f$ of the (possibly rescaled) direction actually used
         !> Armijo backtracking line search in log-space: \f$ \alpha = 1, 0.5, 0.25, \ldots \f$ until
         !> \f$\phi(\alpha)\le\phi(0)+c\,\alpha\,\phi'(0)\f$
             alpha=1d0                                  !< Start with full step
@@ -313,7 +280,7 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
             !> Evaluate trial residual and merit function at the candidate point
                 residual_trial=-conc_comp
                 call dgemv('N',n_p,n_v,1d0,comp_mat,n_p,conc_nc,1,1d0,residual_trial,1)  !< \f$\mathbf{U}\mathbf{c}-\mathbf{u}\f$ via BLAS
-                phi_trial=5d-1*sum((w_res*residual_trial)**2)  !< \f$\phi(\alpha)\f$ (NaN fails the test below)
+                phi_trial=5d-1*sum(residual_trial**2)  !< \f$\phi(\alpha)\f$ (NaN fails the test below)
                 if (phi_trial<=phi0+c_armijo*alpha*dphi0) then  !< Armijo sufficient decrease
                     step_accepted=.true.
                     skip_eval=.true.                   !< Signal next iteration to reuse this evaluation
@@ -326,16 +293,16 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
             call this%set_conc_prim_species(conc_nc(1:n_p))
             if (use_sd) exit dir_loop                  !< Steepest descent failed too: no step this iteration
             use_sd=.true.                              !< Retry once with steepest descent
-            Delta_p=-matmul(w2r,mat_lin_syst_p)        !< \f$-\mathbf{J}_p^T\mathbf{W}^2\mathbf{r}\f$
+            Delta_p=-matmul(residual,mat_lin_syst_p)   !< \f$-\mathbf{J}_p^T\mathbf{r}\f$
         end do dir_loop                                 !< End direction loop
     !> Stagnation detection: a rejected step counts as full stagnation at once (the state is unchanged,
     !> so every following iteration would repeat this one exactly); otherwise check whether the
-    !> normalised residual fell below \f$(1-\text{stag\_rtol})\f$ times its reference value
+    !> residual norm fell below \f$(1-\text{stag\_rtol})\f$ times its reference value
         if (.not. step_accepted) then
             n_stag=n_stag_max                          !< Go straight to the retry / exit
-        else if (res_ratio<res_ratio_prev*(1d0-stag_rtol)) then
+        else if (res_norm<res_norm_prev*(1d0-stag_rtol)) then
             n_stag=0                                   !< Sufficient improvement: reset stagnation counter
-            res_ratio_prev=res_ratio
+            res_norm_prev=res_norm
         else
             n_stag=n_stag+1                            !< No sufficient improvement: increment stagnation counter
         end if
@@ -350,26 +317,6 @@ subroutine compute_c_nc_from_u_Newton_ideal(this,c1_ig,conc_comp,conc_nc,niter,C
     end do newton_loop                                  !< End main Newton iteration loop
 
 contains
-    !> Round-off bound \f$\rho_i\f$ of the computed residual of each component at the point c_nc (see the
-    !> header): forward-error bound of the \f$(n_v+1)\f$-term inner product forming \f$r_i\f$, plus the
-    !> propagated round-off of the mass-action evaluation of the secondary species. For a component
-    !> with exactly zero total the bound is widened to zero_tol*sum_j|U_ij| (its species are accepted
-    !> as absent once below the numerically-zero concentration).
-    subroutine compute_res_floor(c_nc,floor)
-        real(kind=8), intent(in) :: c_nc(:)            !< Variable activity species concentrations (n_v)
-        real(kind=8), intent(out) :: floor(:)          !< Round-off bound of each component residual (n_p)
-        real(kind=8) :: abs_log_c1(n_p)                !< \f$|\log_{10} c_{1,k}|\f$
-        real(kind=8) :: rel_err_c2(n_e)                !< Relative round-off bound \f$\delta_j\f$ of each secondary species
-        integer(kind=4) :: k
-        abs_log_c1=abs(log10(max(c_nc(1:n_p),tiny(1d0))))
-        rel_err_c2=eps_d*(1d0+ln10*dble(n_p+3)*(matmul(abs_Se_star,abs_log_c1+abs_log_gamma_1)+abs_logK_star+abs_log_gamma_2))
-        floor=dble(n_v+1)*eps_d*(abs(conc_comp)+matmul(abs_comp_mat,abs(c_nc)))+ &
-            matmul(abs_U2,abs(c_nc(n_p+1:n_v))*rel_err_c2)
-        do k=1,n_p
-            if (zero_comp(k)) floor(k)=max(floor(k),zero_tol*row_sum_abs_U(k))
-        end do
-    end subroutine compute_res_floor
-
     !> Perturbation retry: restart from the geometric mean (log-space midpoint) of the initial guess
     !> and the best iterate, resetting the iteration and stagnation counters (the best iterate is kept)
     subroutine perturbation_retry()
@@ -381,7 +328,7 @@ contains
         call this%set_conc_prim_species(conc_nc(1:n_p))
         niter=0                                        !< Reset Newton iteration counter for fresh restart
         n_stag=0                                       !< Reset stagnation counter
-        res_ratio_prev=huge(1d0)                       !< Reset reference normalised residual to \f$+\infty\f$
+        res_norm_prev=huge(1d0)                        !< Reset reference residual norm to \f$+\infty\f$
         skip_eval=.false.                              !< Force re-evaluation after retry
     end subroutine perturbation_retry
 

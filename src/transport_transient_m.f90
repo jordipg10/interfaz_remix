@@ -65,7 +65,7 @@ module transport_transient_m
         type(tpt_props_heterog_1D_c) :: tpt_props_heterog
         
         !> \var stab_params_tpt
-        !> Stability parameters (Courant, Peclet, Fourier numbers)
+        !> Stability parameters (Courant, Peclet, Von Neumann parameter)
         type(stab_params_tpt_1D_c) :: stab_params_tpt
         
         
@@ -401,7 +401,7 @@ module transport_transient_m
         !>   
         !>   Algorithm:
         !>   - Explicit time integration: c^{n+1} = c^n + Δt·f(c^n)
-        !>   - Conditional stability (Courant ≤ 1, Fourier ≤ 0.5)
+        !>   - Conditional stability (Courant ≤ 1, Von Neumann parameter ≤ 0.5)
         !>   - Intermediate results written to binary file
         subroutine solve_tpt_EE_Delta_t_homog(this,Time_out,output)
             import transport_1D_transient_c
@@ -439,7 +439,7 @@ module transport_transient_m
       
         !> \brief Set stability parameters object
         !> \param[in,out] this             Transport problem object
-        !> \param[in]     stab_params_tpt  Stability parameters (Courant, Peclet, Fourier)
+        !> \param[in]     stab_params_tpt  Stability parameters (Courant, Peclet, Von Neumann parameter)
         !> \details 
         !>   Assigns pre-computed stability parameters to transport object.
         !>   Parameters must be computed externally using compute_stab_params_tpt.
@@ -452,7 +452,7 @@ module transport_transient_m
 
         !> \brief Set stability parameters object
         !> \param[in,out] this             Transport problem object
-        !> \param[in]     stab_params_tpt  Stability parameters (Courant, Peclet, Fourier)
+        !> \param[in]     stab_params_tpt  Stability parameters (Courant, Peclet, Von Neumann parameter)
         !> \details 
         !>   Assigns pre-computed stability parameters to transport object.
         !>   Parameters must be computed externally using compute_stab_params_tpt.

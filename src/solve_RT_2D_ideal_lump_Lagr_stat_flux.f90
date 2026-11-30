@@ -109,6 +109,17 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
     real(kind=8) :: cpu_data_prep_total    !< Accumulated CPU time for data preparation [s]
     real(kind=8) :: cpu_getters_total      !< Accumulated CPU time for get_conc_var_act + get_conc_old_old_prim_new_rz [s]
     real(kind=8) :: cpu_snapshot_total     !< Accumulated CPU time for write_chemistry snapshots [s]
+    real(kind=8) :: cpu_step_t0, cpu_step_t1 !< CPU time markers for one iteration of the time loop [s]
+    real(kind=8) :: cpu_step               !< CPU time of the current time step [s]
+    real(kind=8) :: cpu_loop_total         !< Accumulated CPU time of the time loop (sum over time steps) [s]
+    real(kind=8) :: cpu_step_min           !< Minimum CPU time of a single time step [s]
+    real(kind=8) :: cpu_step_max           !< Maximum CPU time of a single time step [s]
+    real(kind=8) :: cpu_mix_step0          !< cpu_mix_total at the start of the current time step [s]
+    real(kind=8) :: cpu_solver_step0       !< cpu_solver_total at the start of the current time step [s]
+    real(kind=8) :: cpu_mix_step_min       !< Minimum conservative-mixing CPU time in a single time step [s]
+    real(kind=8) :: cpu_mix_step_max       !< Maximum conservative-mixing CPU time in a single time step [s]
+    real(kind=8) :: cpu_solver_step_min    !< Minimum reactive-mixing CPU time in a single time step [s]
+    real(kind=8) :: cpu_solver_step_max    !< Maximum reactive-mixing CPU time in a single time step [s]
     integer(kind=4) :: iunit_cpu           !< Fortran I/O unit number for CPU profiling output file
     character(len=:), allocatable :: cpu_root !< root + transport tag for the CPU profiling filename
 !> Concentration and reaction rate arrays
@@ -198,7 +209,10 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
         else
             rtag = '_Lagr_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chemistry%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
 
 !> -----------------------------------------------------------------------
@@ -385,6 +399,13 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
     cpu_data_prep_total = 0d0
     cpu_getters_total = 0d0
     cpu_snapshot_total = 0d0
+    cpu_loop_total = 0d0
+    cpu_step_min = huge(1d0)
+    cpu_step_max = 0d0
+    cpu_mix_step_min = huge(1d0)
+    cpu_mix_step_max = 0d0
+    cpu_solver_step_min = huge(1d0)
+    cpu_solver_step_max = 0d0
     !> Pre-compute mineral/gas presence flags (invariant across time steps)
     !> Allocate boolean flag array for mineral zone presence per non-canonical vector
     allocate(has_minerals_flag(num_non_can_vec))
@@ -446,6 +467,10 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
          i=1,this%chemistry%num_left_bd_waters)]
     !> Begin main time stepping loop from step 1 to total number of time steps
     do k=1,num_time_loc
+        !> Profile: start CPU timer of this time step
+        call cpu_time(cpu_step_t0)
+        cpu_mix_step0 = cpu_mix_total
+        cpu_solver_step0 = cpu_solver_total
         !> Compute time step size for step k from the time discretization
         Delta_t=this%transport%time_discr%get_Delta_t(k)
         !> Advance simulation time by the current time step size
@@ -491,8 +516,8 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
             all_conc_old(1:size(this%chemistry%waters(w)%conc_old), w) = &
                 this%chemistry%waters(w)%conc_old
         end do
-        !> Determine whether to profile the inner loop this time step (sample ~5% of steps)
-        do_profile_inner = (mod(k, max(num_time_loc/20, 1)) == 0) .or. (k <= 2) .or. (k == num_time_loc)
+        !> Profile the inner loop at every time step (no sampling/scaling)
+        do_profile_inner = .true.
         !> If profiling is active this step, increment the profiled step counter
         if (do_profile_inner) num_profiled_steps = num_profiled_steps + 1
 
@@ -687,6 +712,16 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
 
         !> Write chemistry snapshot at output time steps
         !> (Snapshots disabled — write_chemistry is called once at the end via write_RT)
+        !> Profile: CPU time of this time step (total, min and max over the time loop)
+        call cpu_time(cpu_step_t1)
+        cpu_step = cpu_step_t1 - cpu_step_t0
+        cpu_loop_total = cpu_loop_total + cpu_step
+        if (cpu_step < cpu_step_min) cpu_step_min = cpu_step
+        if (cpu_step > cpu_step_max) cpu_step_max = cpu_step
+        cpu_mix_step_min = min(cpu_mix_step_min, cpu_mix_total - cpu_mix_step0)
+        cpu_mix_step_max = max(cpu_mix_step_max, cpu_mix_total - cpu_mix_step0)
+        cpu_solver_step_min = min(cpu_solver_step_min, cpu_solver_total - cpu_solver_step0)
+        cpu_solver_step_max = max(cpu_solver_step_max, cpu_solver_total - cpu_solver_step0)
     !> End main time stepping loop
     end do
 
@@ -715,6 +750,8 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_2D(this,dir,root)
         cpu_data_prep_total, cpu_mix_total, cpu_getters_total, &
         cpu_solver_total, cpu_derived_total, cpu_eq_rates_total, &
         cpu_solid_gas_total, cpu_output_total, cpu_snapshot_total, &
+        cpu_loop_total, cpu_step_min, cpu_step_max, &
+        cpu_mix_step_min, cpu_mix_step_max, cpu_solver_step_min, cpu_solver_step_max, &
         dir, cpu_root, 'solve_RT_ideal_lump_Lagr_stat_flux_2D')
     !> Close the main species concentration output file
     close(unit)

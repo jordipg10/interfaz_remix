@@ -111,7 +111,7 @@ subroutine solve_reactive_mixing_ideal_lump_iter(this, k, Delta_t, theta_r, time
         call this%waters(idx)%set_conc_hat(c_hat) !> aqueous blocks of the Newton speciation input, for the conc_hat attribute
         call p_solver(this%waters(idx), this%waters(idx)%get_conc_old_old_prim_new_rz(), c_hat, &
             lumped_lambdas(ind_tar_wat(i)), &
-            Delta_t, theta_r, conc_nc, conc_comp)
+            Delta_t, theta_r, conc_nc, conc_comp(1:n_p)) !> slice of the shared max_n_p buffer: the solver assigns an n_p-vector to it
         !> Mass action law check for equilibrium reactions (ideal solution)
         if (n_eq > 0) then
             block
@@ -189,14 +189,9 @@ subroutine solve_reactive_mixing_ideal_lump_iter(this, k, Delta_t, theta_r, time
     !> Write this time step's domain-integrated mass balance
     call this%write_react_mix_mass_bal_dom(idx_ref, time, n_v_ref, mb_lhs, mb_transp, mb_react)
     deallocate(mb_lhs, mb_transp, mb_react)
-    !> Sum equilibrium reaction rates at interfaces if mix_by_zones_flag is set
+    !> Total equilibrium reaction rates at the interfaces (own + neighbouring sub-mixtures) if mix_by_zones_flag is set
     if (this%mix_by_zones_flag) then
-        do i=1,num_tar_wat
-            !print '(A,I0)', "[SUMEQ-DBG] Summing equilibrium reaction rates for target water ", this%tar_wat_indices(ind_tar_wat(i))
-            call this%waters(this%tar_wat_indices(ind_tar_wat(i)))%sum_eq_rxn_rates(this%zone_waters(&
-                this%tar_wat_indices(ind_tar_wat(i)),:))
-            !print '(A,I0)', "[SUMEQ-DBG] Finished summing equilibrium reaction rates for target water ", this%tar_wat_indices(ind_tar_wat(i))
-        end do
+        call this%compute_eq_rxn_rates_intf()
     end if
     !> Relink target waters to reactive zones if the zone set changed this step
     call reset_wat_indices_zones(this)

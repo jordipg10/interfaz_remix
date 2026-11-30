@@ -25,7 +25,7 @@ module properties_m
     !> must implement `read_props` to load property data from files.
     type, public, abstract :: props_c
         integer(kind=4) :: source_term_order                    !< [#] Polynomial degree of source term (if applicable)
-        real(kind=8), allocatable :: source_term(:)             !< [1/T] Source/sink term array r(x) at each cell
+        real(kind=8), allocatable :: source_term(:)             !< [1/T] Source/sink term array r(x) at each cell (r=dq/dx). For radial flow r=-Q/(2*pi*b*r^2), with Q the discharge, b the mesh thickness and r the cell centre radius (see compute_source_term_rad)
         integer(kind=4), allocatable :: source_term_flag(:)     !< [-] Flag per cell: 0 if r<0 and no evaporation, 1 otherwise
         logical :: homog_flag                                   !< [-] .true. if all properties are spatially homogeneous
         logical :: stat_flag                                    !< [-] .true. if properties are temporally stationary

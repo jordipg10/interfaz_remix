@@ -124,7 +124,10 @@ subroutine solve_reactive_mixing_ideal_cons(this,dir,root,mixing_ratios_conc,mix
         else
             rtag = '_Euler_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
     !> Output headers/blocks are written per step by write_out_step_vars (honours chem_out_options%vars)
 
@@ -412,14 +415,9 @@ subroutine solve_reactive_mixing_ideal_cons(this,dir,root,mixing_ratios_conc,mix
         call this%write_react_mix_mass_bal_dom(idx_ref,time,n_v_ref,mb_lhs,mb_transp,mb_react)
         !> Output writing honouring chem_out_options%vars (conc / react_rate / vol_fract)
         call cpu_time(cpu_prof_t0)
-        !> Sum equilibrium reaction rates at interfaces if mix_by_zones_flag is set
+        !> Total equilibrium reaction rates at the interfaces (own + neighbouring sub-mixtures) if mix_by_zones_flag is set
         if (this%mix_by_zones_flag) then
-            do i=1,num_non_can_vec
-                !print '(A,I0)', "[SUMEQ-DBG] Summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                call this%waters(this%tar_wat_indices(ind_non_can_vec(i)))%sum_eq_rxn_rates(this%zone_waters(&
-                    this%tar_wat_indices(ind_non_can_vec(i)),:))
-                !print '(A,I0)', "[SUMEQ-DBG] Finished summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-            end do
+            call this%compute_eq_rxn_rates_intf()
         end if
         if (k==this%chem_out_options%time_steps(kk)) then
             call write_out_step_vars(this, unit, time)

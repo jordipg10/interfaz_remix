@@ -35,7 +35,7 @@ module chem_out_options_m
         integer(kind=4) :: num_mins=0                             !< [#] Number of minerals to output
         integer(kind=4), allocatable :: ind_mins(:)               !< [-] Indices of minerals in chem system
         integer(kind=4) :: num_vars=0                             !< [#] Number of output variable types (-1 = all)
-        character(len=256), allocatable :: vars(:)                !< [-] Variable names ('conc', 'conc_mix', 'conc_hat', 'react_rate', 'react_amnt', 'min-to-pore', 'pH', 'saturation')
+        character(len=256), allocatable :: vars(:)                !< [-] Variable names ('conc', 'conc_mix', 'conc_hat', 'react_rate', 'react_rate_interface', 'react_amnt', 'min-to-pore', 'pH', 'saturation')
     contains
         procedure :: set_ind_waters             !< Set water output indices
         procedure :: set_time_steps             !< Set output time step indices
@@ -100,6 +100,11 @@ module chem_out_options_m
             end if
         end subroutine
 
+        !> Reads the output options from the (optional) *_out_opts.dat file.
+        !> If the file does not exist, nothing is written to the chemistry output file: no output variables
+        !> are requested (num_vars=0, write_out_step_vars returns at once) and the output time steps are
+        !> just the initial and final ones (the solvers need them to index time_steps).
+        !> Sections omitted from an existing file default to outputting all (incl. every time step).
         subroutine read_chem_out_options(this,dir,root,chem_syst,num_wat,num_rech_wat)
             implicit none
             class(chem_out_options_s) :: this
@@ -115,12 +120,22 @@ module chem_out_options_m
             integer(kind=4), allocatable :: time_steps(:),ind_wat(:),ind_reacts(:),flags(:)
             character(len=256) :: label,name
             character(len=:), allocatable :: name_trimmed
+            logical :: file_exists !< .true. if the *_out_opts.dat file is present
             
             !num_tar_wat=size(waters)
             num_mins=0
             num_rech_loc=0
             if (present(num_rech_wat)) num_rech_loc=num_rech_wat !< recharge waters are the last num_rech_wat indices
             unit_local = 52
+            inquire(file=dir//root//'_out_opts.dat',exist=file_exists)
+            if (.not. file_exists) then
+                !> no output options file: no output variables (nothing written by write_out_step_vars)
+                this%num_vars=0
+                allocate(this%vars(0))
+                this%num_time_steps=2
+                allocate(this%time_steps(this%num_time_steps))
+                this%time_steps(1)=0 !< the last entry is set to Num_time by finalize_time_steps
+            else
             open(unit=unit_local,file=dir//root//'_out_opts.dat',status='old',action='read')
             do
                 read(unit_local,*) label
@@ -172,7 +187,7 @@ module chem_out_options_m
                                 name_trimmed=='min-to-pore' .or. name_trimmed=='conc_mix' .or. &
                                 name_trimmed=='conc_hat' .or. &
                                 name_trimmed=='react_amnt' .or. name_trimmed=='pH' .or. &
-                                name_trimmed=='saturation') then
+                                name_trimmed=='saturation' .or. name_trimmed=='react_rate_interface') then
                                 this%vars(i)=name_trimmed
                             else
                                 error stop "Invalid variable name in chem_out_options"
@@ -277,6 +292,8 @@ module chem_out_options_m
                     continue
                 end if
             end do
+            close(unit_local)
+            end if
             !> Sections omitted from the file (or given count 0) default to outputting all
             if (.not. allocated(this%time_steps)) then
                 this%all_time_steps=.true.
@@ -318,9 +335,10 @@ module chem_out_options_m
                 end do
             end if
             !> default (no VARIABLES section): every variable except conc_mix, whose place is taken by
-            !> conc_hat (the mix entering the speciation); conc_mix is written only when requested
+            !> conc_hat (the mix entering the speciation); conc_mix is written only when requested.
+            !> react_rate_interface is written only when there are interfaces and mixing is by zones.
             if (.not. allocated(this%vars)) then
-                this%num_vars=7
+                this%num_vars=8
                 allocate(this%vars(this%num_vars))
                 this%vars(1)='conc'
                 this%vars(2)='react_rate'
@@ -329,7 +347,7 @@ module chem_out_options_m
                 this%vars(5)='react_amnt'
                 this%vars(6)='pH'
                 this%vars(7)='saturation'
+                this%vars(8)='react_rate_interface'
             end if
-            close(unit_local)
         end subroutine
 end module

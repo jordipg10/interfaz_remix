@@ -171,7 +171,10 @@ type is (RT_1D_transient_c) !< Transient (time-dependent) reactive transport
         else
             rtag = '_Euler_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chemistry%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
 !> @section solver_select Solver Selection
 !> Select reactive mixing subroutine based on:

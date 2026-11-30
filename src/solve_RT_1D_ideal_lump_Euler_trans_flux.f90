@@ -105,7 +105,10 @@ type is (RT_1D_transient_c)
         else
             rtag = '_Euler_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chemistry%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
 !> We select reactive mixing subroutine depending on the nature of the chemical system and the methods to compute Jacobians and integrate in time
     if (this%chemistry%chem_syst%num_kin_reacts>0 .and. this%chemistry%chem_syst%speciation_alg%num_eq_reactions>0) then !> equilibrium and kinetic reactions

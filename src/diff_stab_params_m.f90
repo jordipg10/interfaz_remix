@@ -1,10 +1,10 @@
 !> \file diff_stab_params_m.f90
 !> \brief Diffusion stability parameters module
 !> \details Defines stability parameters for 1D diffusion equations to ensure numerical stability
-!> in finite difference or finite volume schemes. The module computes the diffusion stability parameter
-!> (beta) which controls the Courant-Friedrichs-Lewy (CFL) condition for explicit time integration.
+!> in finite difference or finite volume schemes. The module computes the Von Neumann parameter
+!> (beta) which controls the stability condition of the diffusion term for explicit time integration.
 !>
-!> The stability parameter for diffusion is:
+!> The Von Neumann parameter of the diffusion equation is:
 !> \f[
 !> \beta = \frac{D \cdot \Delta t}{\phi \cdot (\Delta x)^2}
 !> \f]
@@ -31,8 +31,8 @@ module diff_stab_params_m
     !> \class stab_params_diff_c
     !> \brief 1D diffusion equation stability parameters subclass
     !> \details Extends the base stability parameters class (stab_params_c) to store and compute
-    !> stability parameters specific to diffusion/dispersion processes. The key parameter is beta,
-    !> which quantifies the ratio of diffusive transport over a time step to the spatial grid scale.
+    !> stability parameters specific to diffusion/dispersion processes. The key parameter is the Von Neumann
+    !> parameter beta, which quantifies the ratio of diffusive transport over a time step to the spatial grid scale.
     !>
     !> For explicit time integration schemes (e.g., forward Euler), the stability criterion is:
     !> β ≤ 0.5 for 1D problems
@@ -42,8 +42,8 @@ module diff_stab_params_m
     
     type, public, extends(stab_params_c) :: stab_params_diff_c !> 1D diffusion equation stability parameters subclass extending base stability class
         !> \var beta
-        !> \brief Dispersion stability parameter (diffusion number)
-        !> \details The dimensionless dispersion stability parameter:
+        !> \brief Von Neumann parameter
+        !> \details The dimensionless Von Neumann parameter of the diffusion/dispersion term:
         !> \f$ \beta = \frac{D \cdot \Delta t}{\phi \cdot (\Delta x)^2} \f$
         !>
         !> Physical interpretation:
@@ -55,10 +55,10 @@ module diff_stab_params_m
         !>
         !> For heterogeneous properties, this stores the maximum β across all cells.
         !> Dimensionless [-]
-        real(kind=8) :: beta !> Dispersion stability parameter: β = D·Δt/(φ·Δx²), must satisfy β ≤ 0.5 for stability [-]
+        real(kind=8) :: beta !> Von Neumann parameter: β = D·Δt/(φ·Δx²), must satisfy β ≤ 0.5 for stability [-]
     contains
         !> \brief Compute diffusion stability parameters
-        !> \details Calculates the stability parameter for the current time step and grid
+        !> \details Calculates the Von Neumann parameter for the current time step and grid
         procedure :: compute_stab_params_diff_1D !> Compute diffusion stability parameters for 1D problems
         procedure :: compute_stab_params_diff_2D !> Compute diffusion stability parameters for 2D problems
     end type
@@ -66,7 +66,7 @@ module diff_stab_params_m
     contains
     
         !> \brief Compute diffusion stability parameters
-        !> \details Calculates the diffusion stability parameter β for a given time step and spatial grid.
+        !> \details Calculates the Von Neumann parameter β for a given time step and spatial grid.
         !> The subroutine:
         !> 1. Extracts diffusion properties (dispersion, porosity) from the properties object
         !> 2. Computes β = D·Δt/(φ·Δx²) for each computational cell
@@ -121,8 +121,9 @@ module diff_stab_params_m
                 !this%beta=beta_max !> Store maximum β in stability parameters object (global stability constraint) [-]
             end select !> End type-selective block
             this%beta=beta_max !> Store maximum β in stability parameters object (global stability constraint) [-]
-            if (this%beta>5d-1) then !> Check if stability parameter exceeds critical value (β > 0.5 means unstable for explicit schemes)
-                print *, "Unstable transport", this%beta !> Warning message: print stability parameter value to alert user
+            if (this%beta>5d-1) then !> Check if the Von Neumann parameter exceeds its critical value (β > 0.5 means unstable for explicit schemes)
+                print *, "WARNING: Unstable transport, Von Neumann parameter beta = ", this%beta !> Warning message: print the Von Neumann parameter to alert user
+                print *, "   If transport is solved explicitly, reduce Delta_t or coarsen mesh (increase Delta_x)"
                 !error stop "Dispersion condition violated" !> Commented out: would halt execution if stability violated (currently only warns)
             end if !> End stability check block
         end subroutine !> End of compute_stab_params_diff subroutine
@@ -161,8 +162,9 @@ module diff_stab_params_m
                 end do !> End loop over cells
             end select !> End type-selective block
             this%beta=beta_max !> Store maximum β in stability parameters object (global stability constraint) [-]
-            if (this%beta>5d-1) then !> Check if stability parameter exceeds critical value (β > 0.5 means unstable for explicit schemes)
-                print *, "Unstable transport", this%beta !> Warning message: print stability parameter value to alert user
+            if (this%beta>5d-1) then !> Check if the Von Neumann parameter exceeds its critical value (β > 0.5 means unstable for explicit schemes)
+                print *, "WARNING: Unstable transport, Von Neumann parameter beta = ", this%beta !> Warning message: print the Von Neumann parameter to alert user
+                print *, "   If transport is solved explicitly, reduce Delta_t or coarsen mesh (increase Delta_x)"
             end if !> End stability check block
         end subroutine !> End of compute_stab_params_diff_2D subroutine
         

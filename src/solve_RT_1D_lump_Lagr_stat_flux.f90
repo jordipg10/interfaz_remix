@@ -48,7 +48,7 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
     use chemistry_m, only: write_out_step_vars, reset_wat_indices_zones !< Shared per-output-step writer (conc/react_rate/vol_fract); post-displacement zone regrouping
     use aqueous_chemistry_m, only: aqueous_chemistry_c, write_celldbg_cell, & !< Import aqueous chemistry class
         reactive_mixing_iter_EE_eq_kin_ideal, reactive_mixing_iter_EE_kin, & !< Euler explicit solvers with lumping
-        reactive_mixing_iter_EI_kin_anal_ideal_opt2, mixing_iter_comp_ideal, & !< Implicit solvers for kinetic-only and equilibrium-only systems
+        reactive_mixing_iter_EI_kin_anal_ideal_opt2, mixing_iter_comp_ideal, mixing_iter_comp, & !< Implicit solvers for kinetic-only and equilibrium-only systems (ideal and non-ideal)
         compute_c_mix, compute_c_mix_global_lump, compute_c_mix_by_zones_lump, &
         reactive_mixing_iter_EI_eq_kin_anal_opt2, reactive_mixing_iter_RKF45_eq_kin_anal_opt2, &
         reactive_mixing_iter_EI_eq_anal_ideal, within_zone_dbg, within_zone_dbg_unit, &
@@ -172,6 +172,7 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
 !> \name Procedure Pointers (Runtime Polymorphism)
 !> \{
     !> Procedure pointer for reactive mixing solver (selected at runtime based on chemical system)
+    logical :: kin_flag !< equilibrium + kinetic system: the reactive step is p_solver, otherwise mixing_iter_comp (equilibrium-only; its interface has no c1_downstream argument)
     procedure(reactive_mixing_iter_EI_eq_kin_anal_opt2), pointer :: p_solver=>null() !< Pointer to reactive mixing iteration solver
     procedure(compute_c_mix_by_zones_lump), pointer :: p_mixer
     !> Procedure pointer for particle displacement under stationary flux (selected based on scheme)
@@ -224,7 +225,10 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
         else
             rtag = '_Lagr_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chemistry%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
 !> \section solver_select Solver Selection
 !> Select reactive mixing subroutine based on:
@@ -232,7 +236,9 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
 !> - Time integration method (explicit/implicit)
 !> - Jacobian calculation method (analytical/numerical)
 !> \subsection eq_kin_case Equilibrium + Kinetic Reactions
+    kin_flag=.false.
     if (this%chemistry%chem_syst%num_kin_reacts>0 .and. n_eq>0) then !< Both equilibrium and kinetic reactions present
+            kin_flag=.true.
             if (this%chemistry%rk_avg_opt==1) then !< Option 1: Simple averaging of kinetic rates
                 error stop "rk average option 1 not implemented yet" !< Not implemented
             else if (this%chemistry%rk_avg_opt==2) then !< Option 2: Improved kinetic rate averaging with lumping
@@ -246,16 +252,10 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
             end if
 !> \subsection eq_only_case Equilibrium-Only Reactions
     else if (n_eq>0) then !< Only equilibrium reactions (no kinetics)
-        !p_solver=>reactive_mixing_iter_EI_eq_anal !< Assign implicit solver (only implemented option for eq-only)
+        continue !< mixing_iter_comp is called directly (kin_flag = .false.)
 !> \subsection kin_only_case Kinetic-Only Reactions
     else !< Only kinetic reactions (no equilibrium)
-            if (this%chemistry%rk_avg_opt==1) then !< Option 1: Concentration averaging
-                error stop "rk average option 1 not implemented yet" !< Not implemented
-            else if (this%chemistry%rk_avg_opt==2) then !< Option 2: Reaction rate averaging
-                !p_solver=>reactive_mixing_iter_EI_kin_anal_opt2 !< Assign implicit kinetic solver with lumping
-            else
-                error stop "rk average option not implemented yet" !< Unsupported option
-            end if
+        error stop "Non-ideal Lagrangian lumped solver: kinetic-only reactions not implemented yet" !< No non-ideal kinetic-only iteration available
     end if
     if (this%transport%spatial_discr%targets_flag==0) then !< Stationary flux scheme 1: Standard particle tracking
         p_displace_particles=>move_particles_stat_flux_1D !< Assign standard particle displacement function
@@ -537,14 +537,19 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
                     lambda_upstream = lumped_lambdas(this%chemistry%upstream_water_indices(idx))
                 end if
                 call tw%set_conc_hat(c_hat(1:n_v)) !< full var-act layout (set_conc_hat slices the aqueous blocks itself; secondaries sit at offset n_p, so n_v_aq would fall short with an exchange primary)
-                call p_solver(tw,& !< Current target water
-                    c1_old_old_buf(1:n_p),& !< Primary species from k-1 [mol/L] (pre-allocated buffer)
-                    c_hat(1:n_v),& !< Mixed var act species from transport (trim cst act tail)
-                    lumped_lambdas(idx),& !< Reaction mixing ratio for current target water [-]
-                    Delta_t,& !< Time step size
-                    this%transport%time_discr%theta_r,& !< Time weighting factor [-]
-                    conc_nc,&
-                    conc_comp(1:n_p)) !< Output: new concentrations (uses slice of pre-allocated buffer)
+                if (kin_flag) then !< Equilibrium + kinetic system: implicit kinetic self term (EI or RKF45)
+                    call p_solver(tw,& !< Current target water
+                        c1_old_old_buf(1:n_p),& !< Primary species from k-1 [mol/L] (pre-allocated buffer)
+                        c_hat(1:n_v),& !< Mixed var act species from transport (trim cst act tail)
+                        lumped_lambdas(idx),& !< Reaction mixing ratio for current target water [-]
+                        Delta_t,& !< Time step size
+                        this%transport%time_discr%theta_r,& !< Time weighting factor [-]
+                        conc_nc,&
+                        conc_comp(1:n_p)) !< Output: new concentrations (uses slice of pre-allocated buffer)
+                else !< Equilibrium-only system: non-ideal component speciation (no c1_downstream argument)
+                    call mixing_iter_comp(tw,c1_old_old_buf(1:n_p),c_hat(1:n_v),lumped_lambdas(idx),Delta_t,&
+                        this%transport%time_discr%theta_r,conc_nc,conc_comp(1:n_p))
+                end if
                 call cpu_time(cpu_prof_t1)
                 cpu_solver_total = cpu_solver_total + (cpu_prof_t1 - cpu_prof_t0)
                 
@@ -612,14 +617,9 @@ subroutine solve_RT_1D_lump_Lagr_stat_flux(this,dir,root)
             dbg_kin_mineral = .false. !< [DRK-DBG] off outside the target-water loop
             !> Domain-integrated mass balance for this time step (per variable-activity species)
             call this%chemistry%write_react_mix_mass_bal_dom(idx_ref,time,n_v_ref,mb_lhs,mb_transp,mb_react)
-            !> Sum equilibrium reaction rates for non-canonical target waters if mixing by zones is enabled
+            !> Total equilibrium reaction rates at the interfaces (own + neighbouring sub-mixtures) if mixing by zones is enabled
             if (this%chemistry%mix_by_zones_flag) then
-                do i=1,num_non_can_vec
-                    !print '(A,I0)', "[SUMEQ-DBG] Summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                    call this%target_waters(ind_non_can_vec(i))%aq_chem%sum_eq_rxn_rates(this%chemistry%zone_waters(&
-                        ind_non_can_vec(i),:))
-                    !print '(A,I0)', "[SUMEQ-DBG] Finished summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                end do
+                call this%chemistry%compute_eq_rxn_rates_intf()
             end if
             !> Write chemistry output honouring chem_out_options%vars (conc / react_rate / vol_fract)
             if (is_output_step) then

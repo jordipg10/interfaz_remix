@@ -267,7 +267,6 @@ subroutine read_wat_type_CHEPROO(this,n_p_aq,num_cstr,num_gas_zones,model,Jac_op
             !> ================================================================
             do !> infinite loop - exit when '*' found
                 !> Read constraint data for current primary species
-                !> Read constraint data for current primary species
                 read(unit,*) aq_species%name, icon, guess, ctot, constrain%name
                     !> aq_species%name: aqueous species name
                     !> icon: constraint type (1-4)
@@ -713,8 +712,9 @@ subroutine read_wat_type_CHEPROO(this,n_p_aq,num_cstr,num_gas_zones,model,Jac_op
     else !> non-ideal model (model > 0) with no component/equilibrium constraints
         !> Non-ideal model with direct constraints - use Picard iteration
         c1=this%get_c1() !> get concentrations of primary species
-        allocate(c2_ig(this%solid_chemistry%reactive_zone%speciation_alg%num_eq_reactions))
-            !> allocate array for secondary species initial guess
+        allocate(c2_ig(this%solid_chemistry%reactive_zone%speciation_alg%num_eq_reactions),&
+            c2_init(this%solid_chemistry%reactive_zone%speciation_alg%num_eq_reactions))
+            !> allocate the initial guess and the result of the Picard speciation (compute_c2_from_c1_Picard writes into a pre-allocated c2)
         c2_ig=1d-16 !> set very small initial guess - chapuza (temporary value)
         call this%set_conc_sec_species(c2_ig) !> set secondary species concentrations to initial guess
         !> Solve for secondary species using Picard iteration (activity coefficients updated each iteration)
@@ -724,15 +724,13 @@ subroutine read_wat_type_CHEPROO(this,n_p_aq,num_cstr,num_gas_zones,model,Jac_op
     call this%compute_pH()
     call this%compute_salinity()
 
-    !> Debug: print computed concentrations
     !print *, '[DEBUG read_wat_type_CHEPROO] Aqueous species concentrations:'
-    do i = 1, this%aq_phase%num_species
-        !print *, this%concentrations(i)
-    end do
-    !print *, '[DEBUG read_wat_type_CHEPROO] Aqueous species activities:'
-    do i = 1, this%aq_phase%num_species
-        !print *, this%activities(i)
-    end do
+    !do i = 1, this%aq_phase%num_species
+    !    print *, this%aq_phase%aq_species(i)%name, this%concentrations(i), this%activities(i), this%log_act_coeffs(i)
+    !end do
+    !print *, '[DEBUG read_wat_type_CHEPROO] niter, CV_flag:', niter, CV_flag
+    !print *, '[DEBUG read_wat_type_CHEPROO] icons:', icons
+    !print *, '[DEBUG read_wat_type_CHEPROO] ctots:', ctots
     ! print *, '[DEBUG read_wat_type_CHEPROO] Secondary species concentrations:'
     ! do i = 1, this%solid_chemistry%reactive_zone%speciation_alg%num_sec_aq_species
     !     print '(A,I4,A,I4,A,ES14.6)', '  sec  ', i, ' -> ind=', this%ind_sec_species(i), &

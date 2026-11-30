@@ -124,7 +124,10 @@ type is (RT_1D_transient_c) !> Transient reactive transport case
         else
             rtag = '_Lagr_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown") !> Open formatted results output file
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chemistry%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown") !> Open formatted results output file
+        end if
     end block
 
 !**************************************************************************************************

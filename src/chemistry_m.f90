@@ -17,7 +17,9 @@
 module chemistry_m
     use aqueous_chemistry_m, only: aqueous_chemistry_c, compute_c_mix, &
         reactive_mixing_iter_EI_eq_kin_anal_ideal_opt2, compute_c_mix_by_zones_lump, & !< Import aqueous chemistry class
-        zone_water_c !< current-step within-zone sub-mixture store
+        zone_water_c, & !< current-step within-zone sub-mixture store
+        within_zone_dbg, within_zone_dbg_unit, within_zone_dbg_step, within_zone_dbg_max_step, & !< zone-mixing trace controls ([SUMEQ-DBG] sinks of compute_eq_rxn_rates_intf)
+        within_zone_dbg_cells
     use solid_chemistry_m, only: solid_chemistry_c !< Import solid chemistry class
     use gas_chemistry_m, only: gas_chemistry_c !< Import gas chemistry class
     use chem_system_m, only: chem_system_c !< Import chemical system and convergence parameters
@@ -50,6 +52,7 @@ module chemistry_m
         integer(kind=4) :: act_coeffs_model                                !< Activity coefficient model: Debye-Hückel, Davies, Pitzer, etc.
         logical :: lump_flag                                             !< Spatial lumping flag: .true.=apply lumping, .false.=full resolution
         logical :: mix_by_zones_flag                             !< Mixing flag: .true.=mix per reactive zone, .false.=mix directly over all waters regardless of reactive zone
+        logical :: time_scaling_flag                             !< Time-scaling flag: .true.=apply explicit time scaling to kinetic mineral reaction rates (6th entry of *_comp_opts.dat)
         real(kind=8) :: est_prm !< [-] estimation parameter for downstream kinetic reactions (0 = no extrapolation)
         integer(kind=4) :: r_down_opt                                   !< Downstream reaction rates estimation method: 1,2,3,4 (different interpolation schemes) (see documentation)
         integer(kind=4) :: rk_avg_opt                                          !< Reaction rate averaging method: 1=concentration-based, 2=direct rate averaging
@@ -100,6 +103,8 @@ module chemistry_m
         integer(kind=4) :: num_materials=0                                     !< Number of distinct material types (≤ num_target_solids)
         integer(kind=4) :: num_init_cat_exch_zones=0                           !< Number of initial cation exchange zones for sorption
         integer(kind=4) :: num_interfaces=0                                     !< Number of solid-solid interfaces
+        integer(kind=4), allocatable :: ind_interfaces(:)                      !< Indices of the target solids flagged is_interface (size num_interfaces; set_ind_interfaces)
+        real(kind=8), allocatable :: eq_rxn_rates_intf(:,:)                    !< Total equilibrium reaction rates at each interface (column k = target solid ind_interfaces(k)): rows = GLOBAL chem_syst minerals (1..num_minerals, matched by name) then the exchange cations; own solid eq rates of the interface target water plus those of the within-zone sub-mixtures of its neighbouring zone columns built this step (compute_eq_rxn_rates_intf)
         type(solid_chemistry_c), allocatable :: materials(:)                   !< Array of distinct material types (solid compositions)
         type(solid_chemistry_c), allocatable :: init_cat_exch_zones(:)         !< Initial cation exchange zone definitions
         type(solid_chemistry_c), allocatable :: sol_types(:)                   !< Solid types associated with initial & boundary water types
@@ -162,6 +167,8 @@ module chemistry_m
         procedure :: set_upstream_water_indices       !< Set upstream water indices for transport coupling
         procedure :: set_downstream_water_indices     !< Set downstream water indices for transport coupling
         procedure :: set_num_interfaces               !< Set number of interfaces
+        procedure :: set_ind_interfaces               !< Collect the indices of the interface target solids and allocate eq_rxn_rates_intf
+        procedure :: compute_eq_rxn_rates_intf        !< Total equilibrium reaction rates at the interfaces after the step's mixing (own + neighbouring sub-mixtures)
         !> @}
         
         !> @name Query and Retrieval Methods
@@ -1831,7 +1838,7 @@ module chemistry_m
         !> @brief Read computation options from file
         !> @details Reads computation configuration from a file named {root}_comp_opts.dat,
         !>          including Jacobian option, lumping flag, downstream reaction rate method,
-        !>          and reaction rate averaging method.
+        !>          reaction rate averaging method, mixing-by-zones flag and time-scaling flag.
         !> @param[in,out] this Chemistry object to configure
         !> @param[in] dir Directory containing the computation options file
         !> @param[in] root Root name for the computation options file
@@ -1844,7 +1851,7 @@ module chemistry_m
             integer(kind=4), intent(in) :: unit           !< File unit number
 
             integer(kind=4) :: opt                        !< Computation option read from file
-            logical :: flag                               !< Lumping flag read from file
+            logical :: flag                               !< Logical flag read from file
             character(len=256) :: label                   !< Label string read from file
             real(kind=8) :: mu                            !< Estimation parameter (unused)
             !> Open file with computation options
@@ -1864,6 +1871,8 @@ module chemistry_m
                     call this%set_rk_avg_opt(opt)         !< Set reaction rate averaging method
                     read(unit,*) flag                     !< Read mixing flag from file
                     call this%set_mix_by_zones_flag(flag) !< Set mixing flag (per reactive zone vs. direct)
+                    read(unit,*) flag                     !< Read time-scaling flag (explicit time scaling of kinetic mineral reaction rates) from file
+                    this%time_scaling_flag=flag           !< Set time-scaling flag
                 else                                     !< Unknown label encountered
                     continue                             !< Skip to next line
                 end if                                   !< End label parsing
@@ -3093,8 +3102,11 @@ module chemistry_m
         !> @details For each selected variable type ('conc','react_rate','min-to-pore') writes a
         !>          labelled table: a header row ('Water index' + column names taken from the
         !>          reference output water) followed by one row per requested output water.
-        !>          react_rate columns = [aqueous eq | mineral/exch eq | aqueous kin | mineral kin]
-        !>          (end-of-step instantaneous rates). min-to-pore columns = mineral-to-pore volume ratios.
+        !>          react_rate writes three blocks (end-of-step instantaneous rates): 'react rate' with the
+        !>          NON-mineral reactions only, columns = [aqueous eq | aqueous lin kin | aqueous redox kin],
+        !>          then the mineral (eq + kin) rates split by sign for log-scale plots, 'precip rate'
+        !>          (positive rates, 0 otherwise) and 'dissol rate' (absolute value of the negative rates,
+        !>          0 otherwise). min-to-pore columns = mineral-to-pore volume ratios.
         subroutine write_out_step_vars(chem, unit, time)
             class(chemistry_c), intent(in) :: chem          !< Chemistry object (waters + output options)
             integer(kind=4), intent(in) :: unit             !< Output file unit
@@ -3103,23 +3115,32 @@ module chemistry_m
             integer(kind=4) :: nre, nm, nrct, nvf, nk
             integer(kind=4) :: n_v, n_v_w, n_aq_prim, n_prim, n_prim_w, n_lin, n_redox, n_ref_out
             integer(kind=4) :: n_vas, nterm, maxlen, nsc, off
+            integer(kind=4) :: off_aq_eq !< offset of the aqueous equilibrium reactions in chem_syst%eq_reacts (canonical order of rearrange_eq_reacts): the rxn_rate_eq/cum_rxn_amnt_eq entry j is the reaction eq_reacts(off_aq_eq+j)
             integer(kind=4) :: im !< mix-variable loop: 1 = conc_mix (conservative mix), 2 = conc_hat (speciation input)
+            integer(kind=4) :: ib !< saturation-block loop: 1 = Omega = IAP/K, 2 = SI = log10(Omega)
             logical :: has_mix_var !< requested flag of the mix variable im
             logical :: mix_var_alloc !< the water's mix variable im is allocated
             integer(kind=4) :: mix_var_size !< its size
             logical :: has_conc, has_rate, has_vf, has_conc_mix, has_conc_hat, has_rxn_amnt, has_pH, has_sat
+            logical :: has_rate_intf !< 'react_rate_interface' requested: total equilibrium reaction rates at the interfaces
+            integer(kind=4) :: nexch_g !< number of exchange cations of the global chemical system (columns after the minerals in eq_rxn_rates_intf)
             logical, save :: header_written = .false.  !< file title/description written once (first call of the run)
             real(kind=8) :: val, coeff
             real(kind=8), allocatable :: rowvals(:), conc_nc(:), conc_comp(:)
-            real(kind=8), allocatable :: rct_fact(:) !< abs_cum_react_amnt: factor of each column (mineral molecular weight [kg/mol] for the mineral columns, 1 for the rest, written in mol)
+            real(kind=8), allocatable :: sat_tab(:,:) !< saturation: Omega = IAP/K of each kinetic mineral of the global chemical system (rows) in each output water (columns), 1 where never evaluated
+            real(kind=8), allocatable :: min_rate_tab(:,:) !< react_rate: total (eq + kin) rate of each mineral of the global chemical system (rows) in each output water (columns), written as the sign-split 'precip rate' / 'dissol rate' blocks
+            real(kind=8), allocatable :: rct_fact(:) !< cum_min_mass: molecular weight [kg/mol] of each mineral column (0 if the database gives none)
             character(len=256), allocatable :: rct_names(:), vf_names(:), ref_names(:), wat_names(:), vas_names(:)
+            character(len=256), allocatable :: min_names(:) !< react_rate: display names of the global chem_syst minerals (columns of the precip/dissol blocks)
             character(len=1024) :: comb_line
             character(len=1024), allocatable :: comb_lines(:)
             character(len=64) :: term_str
 
+            !> No output variables requested (no *_out_opts.dat file): nothing is written
+            if (allocated(chem%chem_out_options%vars) .and. chem%chem_out_options%num_vars==0) return
             !> Decide which variable types to write (defaults to all if none selected)
             has_conc=.false.; has_rate=.false.; has_vf=.false.; has_conc_mix=.false.; has_conc_hat=.false.; has_rxn_amnt=.false.
-            has_pH=.false.; has_sat=.false.
+            has_pH=.false.; has_sat=.false.; has_rate_intf=.false.
             if (allocated(chem%chem_out_options%vars) .and. chem%chem_out_options%num_vars>0) then
                 do iv=1,chem%chem_out_options%num_vars
                     select case (trim(chem%chem_out_options%vars(iv)))
@@ -3128,16 +3149,19 @@ module chemistry_m
                     case ('min-to-pore');  has_vf=.true.
                     case ('conc_mix'); has_conc_mix=.true.
                     case ('conc_hat'); has_conc_hat=.true.
-                    case ('react_amnt'); has_rxn_amnt=.true.
+                    case ('react_amnt','cum_min_mass'); has_rxn_amnt=.true.
                     case ('pH'); has_pH=.true.
                     case ('saturation'); has_sat=.true.
+                    case ('react_rate_interface'); has_rate_intf=.true.
                     end select
                 end do
             else
                 !> no variable list: same default as read_chem_out_options (conc_hat, not conc_mix)
                 has_conc=.true.; has_rate=.true.; has_vf=.true.; has_conc_mix=.false.; has_conc_hat=.true.; has_rxn_amnt=.true.
-                has_pH=.true.; has_sat=.true.
+                has_pH=.true.; has_sat=.true.; has_rate_intf=.true.
             end if
+            !> the interface block needs interfaces (set_ind_interfaces) and the rates computed by the by-zones mixers
+            if (chem%num_interfaces==0 .or. .not. allocated(chem%eq_rxn_rates_intf) .or. .not. chem%mix_by_zones_flag) has_rate_intf=.false.
             !> pH is only defined when h+ is in the aqueous phase (compute_pH is a no-op otherwise)
             if (chem%chem_syst%aq_phase%ind_prot==0) has_pH=.false.
             !> the saturation block is written only for systems with kinetic minerals
@@ -3156,14 +3180,17 @@ module chemistry_m
                 end if
                 write(unit,"(2x,'  conc_mix   : aqueous variable-activity species concentrations of the conservative mix (previous-step concentrations mixed; for the by-zones mixers including the previous-step kinetic term), then all component concentrations U*c_mix (target waters only, t>0)')")
                 write(unit,"(2x,'  conc_hat   : aqueous variable-activity species concentrations of the mixed waters entering the Newton speciation (mix + previous-step reaction terms of all mixing waters + current-step reaction terms of the mixing waters except the water itself), then all component concentrations U*c_hat (target waters only, t>0)')")
-                write(unit,"(2x,'  react_rate : equilibrium/kinetic reaction rates (target waters only)')")
+                write(unit,"(2x,'  react_rate : three blocks (target waters only): react rate, the rates of the non-mineral reactions (aqueous equilibrium, then linear and redox kinetic), and the mineral rates (equilibrium and kinetic) split by sign for log-scale plots: precip rate, the positive (precipitation) rates, and dissol rate, the absolute value of the negative (dissolution) rates, 0 where the mineral is not precipitating / dissolving')")
+                if (chem%num_interfaces>0 .and. chem%mix_by_zones_flag) then
+                    write(unit,"(2x,'  react_rate_interface : total equilibrium reaction rates at each solid-solid interface (own rates of the interface target plus those of the within-zone sub-mixtures of its neighbouring zones built in the step); one row per interface target solid, mineral columns then exchange cations')")
+                end if
                 write(unit,"(2x,'  min-to-pore : mineral-to-pore volume ratios V_min/V_pore (target waters only)')")
-                write(unit,"(2x,'  abs_cum_react_amnt : absolute cumulative reaction amounts (target waters only); mineral columns in kg (amount in mol times the molecular weight of the mineral, 0 if the database gives none), the other columns in mol')")
+                write(unit,"(2x,'  cum_min_mass : cumulative mass of each mineral dissolved or precipitated since t=0, in absolute value [kg] (target waters only): |cumulative reaction amount [mol/L water]| times the pore volume of the target water [L] times the molecular weight of the mineral [kg/mol] (0 if the database gives none)')")
                 if (chem%chem_syst%aq_phase%ind_prot/=0) then
                     write(unit,"(2x,'  pH        : pH of the solution (all output waters)')")
                 end if
                 if (chem%chem_syst%num_minerals_kin>0) then
-                    write(unit,"(2x,'  saturation : saturation index Omega = IAP/K of each kinetic mineral of the chemical system at the end of the step (all output waters; 1 = equilibrium if never evaluated)')")
+                    write(unit,"(2x,'  saturation : two blocks per kinetic mineral of the chemical system at the end of the step (all output waters): saturation kin min, the saturation ratio Omega = IAP/K (1 = equilibrium if never evaluated), and saturation index kin min, SI = log10(Omega) (0 = equilibrium, <0 undersaturated, >0 supersaturated)')")
                 end if
                 write(unit,"(2x,'  Each block: header row (water index + species/component names) followed by one row per requested output water')")
                 header_written = .true.
@@ -3280,43 +3307,57 @@ module chemistry_m
                 deallocate(ref_names)
             end if
 
-            !> --- Saturation indices Omega = IAP/K(T) of the KINETIC minerals ---
-            !> Written only when the chemical system has kinetic minerals (has_sat); the columns are the
-            !> kinetic minerals of the GLOBAL chem_syst list (its first num_minerals_kin minerals), resolved
-            !> by NAME as in react_rate. Each water reports the kinetic entries of its saturation array
-            !> (compute_saturation_mins at the end of the step, from the rate law, also for kinetic
-            !> minerals absent from the water's mineral zone); the equilibrium-mineral entries of the array
-            !> are kept but not written. Waters never evaluated (e.g. boundary waters) print 1
-            !> (equilibrium, the attribute's initial value).
+            !> --- Saturation of the KINETIC minerals: Omega = IAP/K(T), then SI = log10(Omega) ---
+            !> Written only when the chemical system has kinetic minerals (has_sat), as two blocks with the
+            !> same layout ('saturation kin min' with Omega, 'saturation index kin min' with its log10); the
+            !> columns are the kinetic minerals of the GLOBAL chem_syst list (its first num_minerals_kin
+            !> minerals), resolved by NAME as in react_rate. Each water reports the kinetic entries of its
+            !> saturation array (compute_saturation_mins at the end of the step, from the rate law, also for
+            !> kinetic minerals absent from the water's mineral zone); the equilibrium-mineral entries of the
+            !> array are kept but not written. Waters never evaluated (e.g. boundary waters) print 1
+            !> (equilibrium, the attribute's initial value), i.e. SI = 0.
             if (has_sat) then
                 nk = chem%chem_syst%num_minerals_kin
-                write(unit,"(2x,'saturation kin min')")
-                write(unit,"(A18)", advance='no') 'Water index'
-                do j=1,nk
-                    write(unit,"(A26)", advance='no') trim(strip_trailing2(chem%chem_syst%minerals(j)%name))
-                end do
-                write(unit,*)
-                allocate(rowvals(nk))
+                allocate(sat_tab(nk,chem%chem_out_options%num_waters))
+                sat_tab=1d0 !> never evaluated: equilibrium (as the attribute's initial value)
                 do ii=1,chem%chem_out_options%num_waters
                     idx = chem%chem_out_options%ind_waters(ii)
-                    rowvals=1d0 !> never evaluated: equilibrium (as the attribute's initial value)
                     associate(w => chem%waters(idx))
                     if (allocated(w%saturation_mins) .and. associated(w%solid_chemistry)) then
                         associate(wcs => w%solid_chemistry%reactive_zone%chem_syst)
                         do m=1,min(size(w%saturation_mins),wcs%num_minerals_kin) !> kinetic minerals come first in chem_syst%minerals
                             g = find_mineral_col(wcs%minerals(m)%name)
-                            if (g>=1 .and. g<=nk) rowvals(g) = w%saturation_mins(m)
+                            if (g>=1 .and. g<=nk) sat_tab(g,ii) = w%saturation_mins(m)
                         end do
                         end associate
                     end if
                     end associate
-                    write(unit,"(I18)", advance='no') idx
+                end do
+                do ib=1,2
+                    if (ib==1) then
+                        write(unit,"(2x,'saturation kin min')")
+                    else
+                        write(unit,"(2x,'saturation index kin min')")
+                    end if
+                    write(unit,"(A18)", advance='no') 'Water index'
                     do j=1,nk
-                        write(unit,"(ES26.16)", advance='no') rowvals(j)
+                        write(unit,"(A26)", advance='no') trim(strip_trailing2(chem%chem_syst%minerals(j)%name))
                     end do
                     write(unit,*)
+                    do ii=1,chem%chem_out_options%num_waters
+                        write(unit,"(I18)", advance='no') chem%chem_out_options%ind_waters(ii)
+                        do j=1,nk
+                            if (ib==1) then
+                                val = sat_tab(j,ii)
+                            else
+                                val = log10(sat_tab(j,ii))
+                            end if
+                            write(unit,"(ES26.16)", advance='no') val
+                        end do
+                        write(unit,*)
+                    end do
                 end do
-                deallocate(rowvals)
+                deallocate(sat_tab)
             end if
 
             !> --- Aqueous variable-activity species concentrations of the two mix stages, one block each ---
@@ -3585,38 +3626,32 @@ module chemistry_m
             end if
 
             !> --- Reaction rates (end-of-step instantaneous) ---
-            !> Mineral columns are indexed by the GLOBAL chem_syst mineral list (chem%chem_syst%minerals),
-            !> NOT by the reference water's local (per-zone) mineral order: different reactive/mineral
-            !> zones can have DIFFERENT minerals (e.g. calcite zone vs anhydrite zone), so a fixed local
-            !> offset silently mislabels/mixes rates across zones. Each water maps its own local eq/kin
-            !> mineral rate into the correct global column via ind_mins_chem_syst/ind_min_chem_syst.
+            !> 'react rate' holds the NON-mineral reactions only: the aqueous equilibrium reactions, then the
+            !> linear and redox kinetic reactions of the reference water's chemical system. The mineral rates
+            !> (equilibrium and kinetic) are written apart, split by sign ('precip rate' / 'dissol rate').
+            !> Aqueous equilibrium columns: rxn_rate_eq(j) is the j-th aqueous equilibrium reaction of the chemical
+            !> system (redox then aqueous complexes, see rearrange_eq_reacts), so each column is labelled with that
+            !> reaction's name (the aqueous complex it forms), NOT with the reactive zone's secondary variable-activity
+            !> species: when a mineral eliminates a primary species (e.g. calcite -> hco3-) the two lists differ.
             if (has_rate .and. associated(chem%waters(ridx)%solid_chemistry)) then
-                associate(rw => chem%waters(ridx), rz => chem%waters(ridx)%solid_chemistry%reactive_zone, &
-                          cs => chem%waters(ridx)%solid_chemistry%reactive_zone%chem_syst)
-                n_v = size(rw%ind_var_act_species)
-                n_aq_prim = rz%speciation_alg%num_aq_prim_species
+                associate(rw => chem%waters(ridx), cs => chem%waters(ridx)%solid_chemistry%reactive_zone%chem_syst)
                 nre=0; if (allocated(rw%rxn_rate_eq)) nre = size(rw%rxn_rate_eq)
                 nm = chem%chem_syst%num_minerals   !< GLOBAL mineral count, eq AND kin (find_mineral_col indexes this list)
                 n_lin = cs%num_lin_kin_reacts
                 n_redox = cs%num_redox_kin_reacts
-                nrct = nre+nm+n_lin+n_redox
+                nrct = nre+n_lin+n_redox   !< non-mineral columns of 'react rate'
                 if (nrct>0) then
+                    off_aq_eq = 0
+                    if (cs%speciation_alg%flag_comp) off_aq_eq = cs%num_minerals_eq_cst_act + cs%gas_phase%num_gases_eq_cst_act
                     allocate(rct_names(nrct))
                     do j=1,nre
-                        if (n_aq_prim+j<=n_v) then
-                            rct_names(j) = rw%aq_phase%aq_species(rw%indices_aq_phase(rw%ind_var_act_species(n_aq_prim+j)))%name
-                        else
-                            rct_names(j) = cs%eq_reacts(j)%name
-                        end if
-                    end do
-                    do j=1,nm
-                        rct_names(nre+j) = strip_trailing2(chem%chem_syst%minerals(j)%name)
+                        rct_names(j) = cs%eq_reacts(off_aq_eq+j)%name
                     end do
                     do j=1,n_lin
-                        rct_names(nre+nm+j) = cs%lin_kin_reacts(j)%name
+                        rct_names(nre+j) = cs%lin_kin_reacts(j)%name
                     end do
                     do j=1,n_redox
-                        rct_names(nre+nm+n_lin+j) = cs%redox_kin_reacts(j)%name
+                        rct_names(nre+n_lin+j) = cs%redox_kin_reacts(j)%name
                     end do
                 end if
                 end associate
@@ -3636,30 +3671,8 @@ module chemistry_m
                         if (nre>0 .and. allocated(w%rxn_rate_eq)) then
                             m=min(nre,size(w%rxn_rate_eq)); rowvals(1:m)=w%rxn_rate_eq(1:m)
                         end if
-                        if (associated(w%solid_chemistry)) then
-                            associate(wz => w%solid_chemistry%reactive_zone)
-                            if (allocated(w%solid_chemistry%rxn_rate_eq)) then
-                                do j=1,wz%num_minerals
-                                    if (j<=size(w%solid_chemistry%rxn_rate_eq)) then
-                                        g = find_mineral_col(wz%chem_syst%minerals(wz%ind_mins_chem_syst(j))%name)
-                                        if (g>=1) rowvals(nre+g)=rowvals(nre+g)+w%solid_chemistry%rxn_rate_eq(j)
-                                    end if
-                                end do
-                            end if
-                            end associate
-                            if (associated(w%solid_chemistry%mineral_zone) .and. allocated(w%solid_chemistry%rxn_rate_kin)) then
-                                associate(wmz => w%solid_chemistry%mineral_zone)
-                                do j=1,wmz%num_minerals_kin
-                                    if (j<=size(w%solid_chemistry%rxn_rate_kin)) then
-                                        g = find_mineral_col(wmz%chem_syst%minerals(wmz%ind_min_chem_syst(j))%name)
-                                        if (g>=1) rowvals(nre+g)=rowvals(nre+g)+w%solid_chemistry%rxn_rate_kin(j)
-                                    end if
-                                end do
-                                end associate
-                            end if
-                        end if
                         if ((n_lin+n_redox)>0 .and. allocated(w%rxn_rate_kin)) then
-                            m=min(n_lin+n_redox,size(w%rxn_rate_kin)); rowvals(nre+nm+1:nre+nm+m)=w%rxn_rate_kin(1:m)
+                            m=min(n_lin+n_redox,size(w%rxn_rate_kin)); rowvals(nre+1:nre+m)=w%rxn_rate_kin(1:m)
                         end if
                         end associate
                         write(unit,"(I18)", advance='no') idx
@@ -3671,74 +3684,31 @@ module chemistry_m
                     deallocate(rowvals)
                     deallocate(rct_names)
                 end if
-            end if
-
-            !> --- Absolute cumulative reaction amounts (integrated over time) ---
-            !> Mineral columns are indexed by the GLOBAL chem_syst mineral list (chem%chem_syst%minerals), 
-            !! NOT by the reference water's local (per-zone) mineral order: different reactive/mineral
-            !! zones can have DIFFERENT minerals (e.g. calcite zone vs anhydrite zone), so a fixed local
-            !! offset silently mislabels/mixes amounts across zones. Each water maps its own local eq/kin mineral amount 
-            !! into the correct global column via ind_mins_chem_syst/ind_min_chem_syst.
-            !! Units: the mineral columns are written in kg (reaction amount [mol] times the mineral's molecular weight
-            !! [kg/mol], an optional trailing value of its database line; 0 kg when the database gives none), the aqueous
-            !! equilibrium and the linear/redox kinetic columns in mol (master25 carries no molecular weight for the
-            !! aqueous complexes); each column header carries its unit.
-            if (has_rxn_amnt .and. associated(chem%waters(ridx)%solid_chemistry)) then
-                associate(rw => chem%waters(ridx), rz => chem%waters(ridx)%solid_chemistry%reactive_zone, &
-                          cs => chem%waters(ridx)%solid_chemistry%reactive_zone%chem_syst)
-                n_v = size(rw%ind_var_act_species)
-                n_aq_prim = rz%speciation_alg%num_aq_prim_species
-                nre=0; if (allocated(rw%rxn_rate_eq)) nre = size(rw%rxn_rate_eq)
-                nm = chem%chem_syst%num_minerals   !< GLOBAL mineral count, eq AND kin (find_mineral_col indexes this list)
-                n_lin = cs%num_lin_kin_reacts
-                n_redox = cs%num_redox_kin_reacts
-                nrct = nre+nm+n_lin+n_redox
-                if (nrct>0) then
-                    allocate(rct_names(nrct),rct_fact(nrct))
-                    rct_fact=1d0 !< mol
-                    do j=1,nre
-                        if (n_aq_prim+j<=n_v) then
-                            rct_names(j) = trim(rw%aq_phase%aq_species(rw%indices_aq_phase(rw%ind_var_act_species(n_aq_prim+j)))%name)//&
-                                ' [mol]'
-                        else
-                            rct_names(j) = trim(cs%eq_reacts(j)%name)//' [mol]'
-                        end if
-                    end do
+                !> Mineral rates split by sign, so that precipitation and dissolution can be plotted separately in
+                !> log scale: 'precip rate' holds the positive rates and 'dissol rate' the absolute value of the
+                !> negative ones, 0 otherwise (written explicitly as 0, not max(-r,0), so that no -0.0 appears).
+                !> Columns are indexed by the GLOBAL chem_syst mineral list (chem%chem_syst%minerals), NOT by the
+                !> reference water's local (per-zone) mineral order: different reactive/mineral zones can have
+                !> DIFFERENT minerals (e.g. calcite zone vs anhydrite zone), so a fixed local offset silently
+                !> mislabels/mixes rates across zones. Each water maps its own local eq/kin mineral rate into the
+                !> correct global column via ind_mins_chem_syst/ind_min_chem_syst (eq and kin added if both exist).
+                if (nm>0) then
+                    allocate(min_names(nm), min_rate_tab(nm,chem%chem_out_options%num_waters))
                     do j=1,nm
-                        rct_names(nre+j) = trim(strip_trailing2(chem%chem_syst%minerals(j)%name))//' [kg]'
-                        rct_fact(nre+j) = chem%chem_syst%minerals(j)%mineral%molecular_weight !< kg/mol (0 if not in the database)
+                        min_names(j) = strip_trailing2(chem%chem_syst%minerals(j)%name)
                     end do
-                    do j=1,n_lin
-                        rct_names(nre+nm+j) = trim(cs%lin_kin_reacts(j)%name)//' [mol]'
-                    end do
-                    do j=1,n_redox
-                        rct_names(nre+nm+n_lin+j) = trim(cs%redox_kin_reacts(j)%name)//' [mol]'
-                    end do
-                end if
-                end associate
-                if (nrct>0) then
-                    write(unit,"(2x,'abs cum react amount')")
-                    write(unit,"(A18)", advance='no') 'Target solid'
-                    do j=1,nrct
-                        write(unit,"(A26)", advance='no') trim(rct_names(j))
-                    end do
-                    write(unit,*)
-                    allocate(rowvals(nrct))
+                    min_rate_tab=0d0
                     do ii=1,chem%chem_out_options%num_waters
                         idx = chem%chem_out_options%ind_waters(ii)
-                        if (idx > chem%num_target_waters) cycle  !< react_rate only for domain target waters
-                        rowvals=0d0
+                        if (idx > chem%num_target_waters) cycle  !< same rows as react rate
                         associate(w => chem%waters(idx))
-                        if (nre>0 .and. allocated(w%rxn_rate_eq)) then
-                            m=min(nre,size(w%rxn_rate_eq)); rowvals(1:m)=abs(w%cum_rxn_amnt_eq(1:m))
-                        end if
                         if (associated(w%solid_chemistry)) then
                             associate(wz => w%solid_chemistry%reactive_zone)
                             if (allocated(w%solid_chemistry%rxn_rate_eq)) then
                                 do j=1,wz%num_minerals
                                     if (j<=size(w%solid_chemistry%rxn_rate_eq)) then
                                         g = find_mineral_col(wz%chem_syst%minerals(wz%ind_mins_chem_syst(j))%name)
-                                        if (g>=1) rowvals(nre+g)=rowvals(nre+g)+abs(w%solid_chemistry%cum_rxn_amnt_eq(j))
+                                        if (g>=1) min_rate_tab(g,ii)=min_rate_tab(g,ii)+w%solid_chemistry%rxn_rate_eq(j)
                                     end if
                                 end do
                             end if
@@ -3748,20 +3718,123 @@ module chemistry_m
                                 do j=1,wmz%num_minerals_kin
                                     if (j<=size(w%solid_chemistry%rxn_rate_kin)) then
                                         g = find_mineral_col(wmz%chem_syst%minerals(wmz%ind_min_chem_syst(j))%name)
-                                        if (g>=1) rowvals(nre+g)=rowvals(nre+g)+abs(w%solid_chemistry%cum_rxn_amnt_kin(j))
+                                        if (g>=1) min_rate_tab(g,ii)=min_rate_tab(g,ii)+w%solid_chemistry%rxn_rate_kin(j)
                                     end if
                                 end do
                                 end associate
                             end if
                         end if
-                        if ((n_lin+n_redox)>0 .and. allocated(w%rxn_rate_kin)) then
-                            m=min(n_lin+n_redox,size(w%rxn_rate_kin)); rowvals(nre+nm+1:nre+nm+m)=abs(w%cum_rxn_amnt_kin(1:m))
-                        end if
                         end associate
-                        write(unit,"(I18)", advance='no') idx
-                        do j=1,nrct
-                            write(unit,"(ES26.16)", advance='no') rowvals(j)*rct_fact(j) !< mineral columns: mol -> kg
+                    end do
+                    do ib=1,2
+                        if (ib==1) then
+                            write(unit,"(2x,'precip rate')")
+                        else
+                            write(unit,"(2x,'dissol rate')")
+                        end if
+                        write(unit,"(A18)", advance='no') 'Target solid'
+                        do j=1,nm
+                            write(unit,"(A26)", advance='no') trim(min_names(j))
                         end do
+                        write(unit,*)
+                        do ii=1,chem%chem_out_options%num_waters
+                            idx = chem%chem_out_options%ind_waters(ii)
+                            if (idx > chem%num_target_waters) cycle  !< same rows as react rate
+                            write(unit,"(I18)", advance='no') idx
+                            do j=1,nm
+                                val = 0d0
+                                if (ib==1 .and. min_rate_tab(j,ii)>0d0) val = min_rate_tab(j,ii)
+                                if (ib==2 .and. min_rate_tab(j,ii)<0d0) val = -min_rate_tab(j,ii)
+                                write(unit,"(ES26.16)", advance='no') val
+                            end do
+                            write(unit,*)
+                        end do
+                    end do
+                    deallocate(min_names, min_rate_tab)
+                end if
+            end if
+
+            !> --- Total equilibrium reaction rates at the solid-solid interfaces ---
+            !> One row per interface target solid (ind_interfaces), columns = GLOBAL chem_syst minerals then the
+            !> exchange cations, i.e. the layout of eq_rxn_rates_intf (compute_eq_rxn_rates_intf, called by the
+            !> by-zones solvers after the step's mixing). All interfaces are written regardless of the output waters.
+            if (has_rate_intf) then
+                nm = chem%chem_syst%num_minerals
+                nexch_g = chem%chem_syst%cat_exch_zone%num_exch_cats
+                write(unit,"(2x,'react rate interface')")
+                write(unit,"(A18)", advance='no') 'Target solid'
+                do j=1,nm
+                    write(unit,"(A26)", advance='no') trim(strip_trailing2(chem%chem_syst%minerals(j)%name))
+                end do
+                do j=1,nexch_g
+                    write(unit,"(A26)", advance='no') trim(chem%chem_syst%cat_exch_zone%surf_compl(1+j)%name)
+                end do
+                write(unit,*)
+                do ii=1,chem%num_interfaces
+                    write(unit,"(I18)", advance='no') chem%ind_interfaces(ii)
+                    do j=1,min(nm+nexch_g,size(chem%eq_rxn_rates_intf,1))
+                        write(unit,"(ES26.16)", advance='no') chem%eq_rxn_rates_intf(j,ii)
+                    end do
+                    write(unit,*)
+                end do
+            end if
+
+            !> --- Cumulative mineral mass dissolved or precipitated (absolute value, integrated over time) ---
+            !> Columns are the GLOBAL chem_syst mineral list (chem%chem_syst%minerals), eq AND kin,
+            !! NOT the reference water's local (per-zone) mineral order: different reactive/mineral
+            !! zones can have DIFFERENT minerals (e.g. calcite zone vs anhydrite zone), so a fixed local
+            !! offset silently mislabels/mixes amounts across zones. Each water maps its own local eq/kin mineral amount
+            !! into the correct global column via ind_mins_chem_syst/ind_min_chem_syst.
+            !! Mass [kg] = |cumulative reaction amount [mol/L water]| * pore volume of the target water [L] (volume attribute,
+            !! set from the cell volume and porosity in set_target_waters) * molecular weight of the mineral [kg/mol] (an
+            !! optional trailing value of its database line; 0 kg when the database gives none).
+            if (has_rxn_amnt .and. associated(chem%waters(ridx)%solid_chemistry)) then
+                nm = chem%chem_syst%num_minerals   !< GLOBAL mineral count, eq AND kin (find_mineral_col indexes this list)
+                if (nm>0) then
+                    allocate(rct_names(nm),rct_fact(nm))
+                    do j=1,nm
+                        rct_names(j) = trim(strip_trailing2(chem%chem_syst%minerals(j)%name))//' [kg]'
+                        rct_fact(j) = chem%chem_syst%minerals(j)%mineral%molecular_weight !< kg/mol (0 if not in the database)
+                    end do
+                    write(unit,"(2x,'cum mineral mass')")
+                    write(unit,"(A18)", advance='no') 'Target solid'
+                    do j=1,nm
+                        write(unit,"(A26)", advance='no') trim(rct_names(j))
+                    end do
+                    write(unit,*)
+                    allocate(rowvals(nm))
+                    do ii=1,chem%chem_out_options%num_waters
+                        idx = chem%chem_out_options%ind_waters(ii)
+                        if (idx > chem%num_target_waters) cycle  !< only for domain target waters
+                        rowvals=0d0
+                        associate(w => chem%waters(idx))
+                        if (associated(w%solid_chemistry)) then
+                            associate(wz => w%solid_chemistry%reactive_zone)
+                            if (allocated(w%solid_chemistry%cum_rxn_amnt_eq)) then
+                                do j=1,wz%num_minerals
+                                    if (j<=size(w%solid_chemistry%cum_rxn_amnt_eq)) then
+                                        g = find_mineral_col(wz%chem_syst%minerals(wz%ind_mins_chem_syst(j))%name)
+                                        if (g>=1) rowvals(g)=rowvals(g)+abs(w%solid_chemistry%cum_rxn_amnt_eq(j))
+                                    end if
+                                end do
+                            end if
+                            end associate
+                            if (associated(w%solid_chemistry%mineral_zone) .and. allocated(w%solid_chemistry%cum_rxn_amnt_kin)) then
+                                associate(wmz => w%solid_chemistry%mineral_zone)
+                                do j=1,wmz%num_minerals_kin
+                                    if (j<=size(w%solid_chemistry%cum_rxn_amnt_kin)) then
+                                        g = find_mineral_col(wmz%chem_syst%minerals(wmz%ind_min_chem_syst(j))%name)
+                                        if (g>=1) rowvals(g)=rowvals(g)+abs(w%solid_chemistry%cum_rxn_amnt_kin(j))
+                                    end if
+                                end do
+                                end associate
+                            end if
+                        end if
+                        write(unit,"(I18)", advance='no') idx
+                        do j=1,nm
+                            write(unit,"(ES26.16)", advance='no') rowvals(j)*w%volume*rct_fact(j) !< mol/L -> mol (pore volume) -> kg (molecular weight)
+                        end do
+                        end associate
                         write(unit,*)
                     end do
                     deallocate(rowvals)
@@ -4329,6 +4402,193 @@ module chemistry_m
             end if
             this%num_interfaces=num_int
         end subroutine set_num_interfaces
+
+        !> @brief Collects the indices of the target solids flagged is_interface into ind_interfaces, sets
+        !>        num_interfaces accordingly and allocates (zeroed) eq_rxn_rates_intf with one column per
+        !>        interface and one row per global mineral plus one per exchange cation.
+        !> @details Call once the interface flags are set (read_tar_sol). Idempotent.
+        subroutine set_ind_interfaces(this)
+            class(chemistry_c), intent(inout) :: this
+            integer(kind=4) :: i,k,n_rows
+            if (allocated(this%ind_interfaces)) deallocate(this%ind_interfaces)
+            if (allocated(this%eq_rxn_rates_intf)) deallocate(this%eq_rxn_rates_intf)
+            k=0
+            do i=1,this%num_target_solids
+                if (this%target_solids(i)%is_interface) k=k+1
+            end do
+            call this%set_num_interfaces(k)
+            allocate(this%ind_interfaces(k))
+            k=0
+            do i=1,this%num_target_solids
+                if (this%target_solids(i)%is_interface) then
+                    k=k+1
+                    this%ind_interfaces(k)=i
+                end if
+            end do
+            n_rows=this%chem_syst%num_minerals+this%chem_syst%cat_exch_zone%num_exch_cats
+            allocate(this%eq_rxn_rates_intf(n_rows,k))
+            this%eq_rxn_rates_intf=0d0
+        end subroutine set_ind_interfaces
+
+        !> @brief Total equilibrium reaction rates at the solid-solid interfaces after the step's mixing.
+        !> @details For every interface target solid ind_interfaces(k) (its domain target water being the one
+        !>          whose solid chemistry is that target solid), the total is the target's own solid
+        !>          equilibrium rates plus those of the within-zone sub-mixtures of the two zone columns
+        !>          neighbouring its own zone column (zone_waters(idx,:), after the step's mixing) that were
+        !>          built this step (lambda_c>0), UNWEIGHTED (the rates of the sub-mixture itself, not scaled
+        !>          by its mixing ratio): the external waters take part through the sub-mixtures they are
+        !>          members of. The total is stored ONLY in eq_rxn_rates_intf(:,k), in the GLOBAL layout
+        !>          (chem_syst minerals matched by name, then the exchange cations); the target solid's own
+        !>          rxn_rate_eq / rxn_amnt_eq / cum_rxn_amnt_eq are left untouched. An interface mixed
+        !>          directly this step (no sub-mixture built) has its own rates as the total.
+        !>          [SUMEQ-DBG] One block per interface (own rates, each sub-mixture added, totals) goes to
+        !>          the terminal during the first time step and to the zone-mixing trace file for the traced
+        !>          cells of the first within_zone_dbg_max_step steps.
+        subroutine compute_eq_rxn_rates_intf(this)
+            use iso_fortran_env, only: output_unit !> [SUMEQ-DBG] terminal sink of the first-step prints
+            class(chemistry_c), intent(inout), target :: this
+            integer(kind=4) :: k !> interface counter
+            integer(kind=4) :: i,j !> loop indices
+            integer(kind=4) :: idx !> domain target water index of the interface (row of zone_waters)
+            integer(kind=4) :: g !> global mineral column
+            integer(kind=4) :: nm !> number of minerals of the global chemical system
+            integer(kind=4) :: nz !> number of zone columns
+            integer(kind=4) :: n_added !> [SUMEQ-DBG] number of sub-mixtures added
+            integer(kind=4) :: n_sinks !> [SUMEQ-DBG] number of active sinks
+            integer(kind=4) :: sinks(2) !> [SUMEQ-DBG] output units of the active sinks (output_unit = terminal)
+            logical :: dbg_term !> [SUMEQ-DBG] write the block to the terminal (first time step)
+            logical :: dbg_file !> [SUMEQ-DBG] write the block to the zone-mixing trace file
+            logical :: built !> a zone water of the interface's row was built this step
+            real(kind=8), allocatable :: re_tot(:) !> total solid eq rates at the interface in the target's local layout (own + sub-mixtures)
+            if (.not. allocated(this%ind_interfaces) .or. .not. allocated(this%eq_rxn_rates_intf)) return
+            if (.not. allocated(this%zone_waters)) return
+            nm=this%chem_syst%num_minerals
+            nz=size(this%zone_waters,2)
+            this%eq_rxn_rates_intf=0d0
+            dbg_term=(within_zone_dbg_step==1)
+            do k=1,this%num_interfaces
+                !> domain target water sitting on the interface target solid
+                idx=0
+                do i=1,this%num_target_waters
+                    if (associated(this%waters(this%tar_wat_indices(i))%solid_chemistry, &
+                        this%target_solids(this%ind_interfaces(k)))) then
+                        idx=i
+                        exit
+                    end if
+                end do
+                if (idx==0) cycle
+                associate(sc => this%target_solids(this%ind_interfaces(k)), &
+                          rz => this%target_solids(this%ind_interfaces(k))%reactive_zone)
+                if (.not. allocated(sc%rxn_rate_eq)) cycle
+                re_tot=sc%rxn_rate_eq !> start from the target's own rates (left untouched)
+                built=any(this%zone_waters(idx,:)%lambda_c>0d0)
+                !> [SUMEQ-DBG] arm the sinks
+                dbg_file=.false.
+                if (within_zone_dbg .and. within_zone_dbg_unit/=-1 .and. within_zone_dbg_step>=1 .and. &
+                    within_zone_dbg_step<=within_zone_dbg_max_step .and. allocated(within_zone_dbg_cells)) then
+                    dbg_file=any(within_zone_dbg_cells==idx)
+                end if
+                n_sinks=0
+                if (dbg_term) then
+                    n_sinks=n_sinks+1
+                    sinks(n_sinks)=output_unit
+                end if
+                if (dbg_file) then
+                    n_sinks=n_sinks+1
+                    sinks(n_sinks)=within_zone_dbg_unit
+                end if
+                do i=1,n_sinks
+                    write(sinks(i),'(A)') "[SUMEQ-DBG] ------------------------------------------------------------------"
+                    write(sinks(i),'(A,I0,A,I0,A,I0,A,I0,A,I0)') "[SUMEQ-DBG] step=", within_zone_dbg_step, &
+                        " interface target solid=", this%ind_interfaces(k), " target water index=", idx, &
+                        " zone id=", rz%id, " n_zone_waters=", nz
+                    write(sinks(i),'("[SUMEQ-DBG]   own re_mean (solid)  =",*(ES13.5))') sc%rxn_rate_eq
+                end do
+                n_added=0
+                if (built) then
+                    !> within-zone sub-mixtures of the zones neighbouring the interface's own zone column, when
+                    !> built this step (lambda_c>0; a zone absent from the stencil has no sub-mixture and its
+                    !> scratch solid chemistry may never have been initialised)
+                    do i=2,nz-1
+                        if (rz%id==this%zone_waters(idx,i)%zone_id .and. this%zone_waters(idx,i)%lambda_c>0d0) then
+                            call add_sub_mixture(i-1)
+                            call add_sub_mixture(i+1)
+                        end if
+                    end do
+                else
+                    do i=1,n_sinks
+                        write(sinks(i),'(A)') "[SUMEQ-DBG]   mixed directly this step (no sub-mixtures built): nothing added"
+                    end do
+                end if
+                !> total at the interface in the global layout: minerals by name, then the exchange cations
+                do j=1,rz%num_minerals
+                    if (j>size(re_tot)) exit
+                    g=find_mineral_col(rz%chem_syst%minerals(rz%ind_mins_chem_syst(j))%name)
+                    if (g>=1) this%eq_rxn_rates_intf(g,k)=this%eq_rxn_rates_intf(g,k)+re_tot(j)
+                end do
+                do j=1,rz%cat_exch_zone%num_exch_cats
+                    if (rz%num_minerals+j>size(re_tot) .or. nm+j>size(this%eq_rxn_rates_intf,1)) exit
+                    this%eq_rxn_rates_intf(nm+j,k)=re_tot(rz%num_minerals+j)
+                end do
+                do i=1,n_sinks
+                    write(sinks(i),'(A,I0)') "[SUMEQ-DBG]   sub-mixtures added=", n_added
+                    write(sinks(i),'("[SUMEQ-DBG]   total re_mean (sol)  =",*(ES13.5))') re_tot
+                    write(sinks(i),'("[SUMEQ-DBG]   added re_mean (sol)  =",*(ES13.5))') re_tot-sc%rxn_rate_eq
+                    write(sinks(i),'("[SUMEQ-DBG]   eq_rxn_rates_intf    =",*(ES13.5))') this%eq_rxn_rates_intf(:,k)
+                end do
+                end associate
+            end do
+
+        contains
+
+            !> Resolves a mineral name to its column in the GLOBAL chem_syst mineral list (0 if absent)
+            function find_mineral_col(mname) result(g)
+                character(len=*), intent(in) :: mname
+                integer(kind=4) :: g, kk
+                g=0
+                do kk=1,this%chem_syst%num_minerals
+                    if (trim(this%chem_syst%minerals(kk)%name)==trim(mname)) then
+                        g=kk
+                        exit
+                    end if
+                end do
+            end function find_mineral_col
+
+            !> Adds the solid eq rates of the sub-mixture of zone column col of the interface's row (idx) to
+            !> the running total re_tot, if it was built this step (lambda_c>0) and its layout is the
+            !> target's (same reactive zone: the sub-mixtures are speciated in the target's zone). The
+            !> target solid itself is not modified.
+            subroutine add_sub_mixture(col)
+                integer(kind=4), intent(in) :: col !> column of zone_waters
+                integer(kind=4) :: kk !> sink counter
+                associate(zw => this%zone_waters(idx,col), zs => this%zone_waters(idx,col)%aq_chem%solid_chemistry)
+                if (zw%lambda_c<=0d0) then
+                    do kk=1,n_sinks
+                        write(sinks(kk),'(A,I0,A)') "[SUMEQ-DBG]   . sub-mixture of zone column col=", col, &
+                            " not built this step (lambda_c=0): nothing added"
+                    end do
+                    return
+                end if
+                if (.not. allocated(zs%rxn_rate_eq)) then
+                    print '(A,I0,A,I0)', "[SUMEQ] ERROR: zone water col=", col, &
+                        " built (lambda_c>0) but without eq rate arrays, target water=", idx
+                    error stop "[SUMEQ] built zone water without equilibrium rate arrays"
+                end if
+                if (size(zs%rxn_rate_eq)/=size(re_tot)) then
+                    print '(A,I0,A,I0,A,I0)', "[SUMEQ] ERROR: zone water col=", col, " has ", size(zs%rxn_rate_eq), &
+                        " solid eq rates, the interface target ", size(re_tot)
+                    error stop "[SUMEQ] zone water solid eq rate layout differs from the interface target's"
+                end if
+                re_tot=re_tot+zs%rxn_rate_eq
+                n_added=n_added+1
+                do kk=1,n_sinks
+                    write(sinks(kk),'(A,I0,A,I0,A,ES13.5)') "[SUMEQ-DBG]   + sub-mixture of zone column col=", col, &
+                        " zone id=", zw%zone_id, " lambda_c=", zw%lambda_c
+                    write(sinks(kk),'("[SUMEQ-DBG]       re_mean (solid)  =",*(ES13.5))') zs%rxn_rate_eq
+                end do
+                end associate
+            end subroutine add_sub_mixture
+        end subroutine compute_eq_rxn_rates_intf
 
         subroutine allocate_zone_waters(this)
             class(chemistry_c), intent(inout) :: this

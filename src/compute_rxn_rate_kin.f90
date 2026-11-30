@@ -85,17 +85,19 @@ subroutine compute_rxn_rate_kin(this,rk_new)
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%compute_rk_mineral(& !> Access mineral reaction via chemical system index
             this%activities(this%indices_aq_species(this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(& !> Pass activities of catalyser species (species affecting rate) [M/L³]
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),saturation,& !> Pass saturation index Ω [-]
-            this%solid_chemistry%react_surfaces(i),this%solid_chemistry%temp,this%solid_chemistry%rxn_rate_kin(i)) !> Pass reactive surface area [L²] and temperature [K], store rate in solid_chemistry%rxn_rate_kin(i) [M/(L³·T)]
+            this%solid_chemistry%react_surfaces(i),this%temp,this%solid_chemistry%rxn_rate_kin(i)) !> Pass reactive surface area [L²] and the water temperature [K] (this%temp, not the solid's), store rate in solid_chemistry%rxn_rate_kin(i) [M/(L³·T)]
         !> Optional explicit time scaling of the mineral reaction rate (time_scaling attribute of kin_mineral_c), as in
         !> compute_rk_Jac_rk_anal: r_s = r * a_L * t^(-m), with a_L the activity of the last aqueous species of the
-        !> reaction, t the current time and m the exponent of the time scaling (params%m)
+        !> reaction stoichiometry (slot num_aq_rk_stoich of indices_aq_phase; the catalysers outside the stoichiometry
+        !> come after it), t the time it takes a water particle to reach the current target solid from the leftmost boundary
+        !> (solid_chemistry%time) and m the exponent of the time scaling (params%m)
         if (this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%time_scaling) then
             this%solid_chemistry%rxn_rate_kin(i)=this%solid_chemistry%rxn_rate_kin(i)*this%activities(this%indices_aq_species(&
                 this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
                 this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%indices_aq_phase(&
                 this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
-                this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%num_aq_rk)))*&
+                this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%num_aq_rk_stoich)))*&
                 this%solid_chemistry%time**(&
                 -this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
                 this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%m)
@@ -108,7 +110,7 @@ subroutine compute_rxn_rate_kin(this,rk_new)
         !        this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%indices_aq_phase)),& !> Commented: species indices
         !        this%activities(this%indices_aq_species(this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(& !> Commented: would pass activities
         !        this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),saturation,& !> Commented: saturation for gradient
-        !        this%solid_chemistry%react_surfaces(i),this%solid_chemistry%temp,drk_dc_loc) !> Commented: surface, temperature, output gradient
+        !        this%solid_chemistry%react_surfaces(i),this%temp,drk_dc_loc) !> Commented: surface, water temperature, output gradient
         !drk_dc(num_rk+i,this%indices_rk%cols(num_rk+this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%col_1)=drk_dc_loc !> Commented: would store gradient in Jacobian (workaround: chapuza)
         !deallocate(drk_dc_loc) !> Commented: would free gradient array
     end do !> End mineral kinetic reactions loop

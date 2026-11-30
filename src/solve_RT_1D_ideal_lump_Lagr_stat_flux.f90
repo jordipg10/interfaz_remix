@@ -224,7 +224,10 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_1D(this,dir,root)
         else
             rtag = '_Lagr_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chemistry%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
 !> \section solver_select Solver Selection
 !> Select reactive mixing subroutine based on:
@@ -608,14 +611,9 @@ subroutine solve_RT_ideal_lump_Lagr_stat_flux_1D(this,dir,root)
             dbg_kin_mineral = .false. !< [DRK-DBG] off outside the target-water loop
             !> Domain-integrated mass balance for this time step (per variable-activity species)
             call this%chemistry%write_react_mix_mass_bal_dom(idx_ref,time,n_v_ref,mb_lhs,mb_transp,mb_react)
-            !> Sum equilibrium reaction rates for non-canonical target waters if mixing by zones is enabled
+            !> Total equilibrium reaction rates at the interfaces (own + neighbouring sub-mixtures) if mixing by zones is enabled
             if (this%chemistry%mix_by_zones_flag) then
-                do i=1,num_non_can_vec
-                    !print '(A,I0)', "[SUMEQ-DBG] Summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                    call this%target_waters(ind_non_can_vec(i))%aq_chem%sum_eq_rxn_rates(this%chemistry%zone_waters(&
-                        ind_non_can_vec(i),:))
-                    !print '(A,I0)', "[SUMEQ-DBG] Finished summing equilibrium reaction rates for non-canonical target water ", ind_non_can_vec(i)
-                end do
+                call this%chemistry%compute_eq_rxn_rates_intf()
             end if
             !> Write chemistry output honouring chem_out_options%vars (conc / react_rate / vol_fract)
             if (is_output_step) then

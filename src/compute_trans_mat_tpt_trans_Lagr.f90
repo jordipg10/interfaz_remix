@@ -57,6 +57,8 @@ subroutine compute_trans_mat_tpt_trans_Lagr(this)
     real(kind=8) :: sign_flux !> Sign of Darcy flux (+1 for positive flow, -1 for negative flow, currently unused in Lagrangian) [-]
     real(kind=8) :: r_i_12 !> Radius at interface i+1/2 for radial symmetry (not currently used) [L]
     real(kind=8) :: a,b !> Auxiliary variables for non-uniform mesh spacing: a = Δxᵢ₋₁/₂, b = Δxᵢ₊₁/₂ [L]
+    real(kind=8) :: D_m_eff !> Effective molecular diffusion phi*D_m of cell i (radial cylindrical term D_m/r) [L²/T]
+    real(kind=8) :: r_im1,r_ip1 !> Radii of the neighbouring targets r_{i-1}, r_{i+1} (inner/outer boundary radius at the first/last cell) [L]
     integer(kind=4) :: i,n !> Loop index i over cells [1..n], total number of cells n [-]
     
     n=this%spatial_discr%Num_targets !> Get total number of spatial nodes (cells or interfaces) from mesh discretization [-]
@@ -159,29 +161,49 @@ subroutine compute_trans_mat_tpt_trans_Lagr(this)
             !    error stop "Scheme not implemented yet"
             !end if
         else if ((mesh%targets_flag.eq.0) .and. (this%dimless.eqv..false.)) then !> Dimensional formulation, cell-centered targets for radial Lagrangian geometry
-            if (mesh%scheme.eq.1) then !> Traditional centered finite differences (scheme=1) for radial case (commented out - not implemented)
-                !this%trans_mat%sub=this%tpt_props_heterog%dispersion(2:n)/(mesh%Delta_x**2) + this%tpt_props_heterog%flux(2:n)/& !> Subdiagonal (placeholder)
-                !(2*mesh%Delta_x) !> Continuation
-                !this%trans_mat%super=this%tpt_props_heterog%dispersion(1:n-1)/(mesh%Delta_x**2) - & !> Superdiagonal (placeholder)
-                !this%tpt_props_heterog%flux(1:n-1)/(2*mesh%Delta_x) !> Continuation
-            else if (mesh%scheme.eq.2) then !> Petchamé & Carrera (2024) interface-based scheme for non-uniform radial mesh with Lagrangian formulation
-                    a=5d-1*mesh%Delta_r(1) !> Compute distance to left interface: a = rᵢ - rᵢ₋₁ [L]
-                    b=mesh%targets(2)%coord(1)-mesh%targets(1)%coord(1) !> Compute distance to right interface: b = rᵢ₊₁ - rᵢ [L]
-                    this%trans_mat%super(1)=2d0*this%tpt_props_heterog%disp_int(2)/(b*(a+b)) !> Superdiagonal: Tᵢ,ᵢ₊₁ = 2Dᵢ₊₁/₂/(b·(a+b)) (dispersion only, no advection) [1/T]
-                    !print *, this%trans_mat%super(1) !> Debugging output: display first superdiagonal entry value
-                do i=2,n-1 !> Loop over interior radial targets i=2..n-1 to compute Lagrangian transition matrix entries (dispersion only)
-                    !a=0.5*(mesh%Delta_r(i)+mesh%Delta_r(i-1)) !> Compute half-spacing to left interface: a = (Δrᵢ + Δrᵢ₋₁)/2 [L]
-                    !b=0.5*(mesh%Delta_r(i)+mesh%Delta_r(i+1)) !> Compute half-spacing to right interface: b = (Δrᵢ + Δrᵢ₊₁)/2 [L]
-                    a=mesh%targets(i)%coord(1)-mesh%targets(i-1)%coord(1) !> Compute distance to left interface: a = rᵢ - rᵢ₋₁ [L]
-                    !print *, mesh%targets(i+1)%coord(1)
-                    b=mesh%targets(i+1)%coord(1)-mesh%targets(i)%coord(1) !> Compute distance to right interface: b = rᵢ₊₁ - rᵢ [L]
-                    this%trans_mat%sub(i-1)=2d0*this%tpt_props_heterog%disp_int(i)/(a*(a+b)) !> Subdiagonal: Tᵢ,ᵢ₋₁ = 2Dᵢ₋₁/₂/(a·(a+b)) (dispersion only, no advection) [1/T]
-                    this%trans_mat%super(i)=2d0*this%tpt_props_heterog%disp_int(i+1)/(b*(a+b)) !> Superdiagonal: Tᵢ,ᵢ₊₁ = 2Dᵢ₊₁/₂/(b·(a+b)) (dispersion only, no advection) [1/T]
-                    !print *, i, this%trans_mat%sub(i-1), this%trans_mat%super(i) !> Debugging output: display cell index and matrix entries for each interior cell
+            if (mesh%scheme.eq.1 .or. mesh%scheme.eq.2) then !> Centred finite differences on the cylindrical dispersion operator (1/r) d/dr (r D dc/dr) = d/dr (D dc/dr) + (D_m/r) dc/dr, with D = alpha*v + D_m (v = q/phi the pore velocity) and d(rD)/dr = D_m since r*v is constant in radial flow; advection carried by the particles
+                !> T_{i,i+1} = D_{i+1/2}/(Δr_i (r_{i+1}-r_i)) + D_m/(2 r_i (r_{i+1}-r_{i-1}))
+                !> T_{i,i-1} = D_{i-1/2}/(Δr_i (r_i-r_{i-1})) - D_m/(2 r_i (r_{i+1}-r_{i-1}))
+                !> T_{i,i}   = -T_{i,i-1} - T_{i,i+1}
+                !> The system solved is F dc/dt = T c with F = phi, so every entry above is multiplied by phi:
+                !> phi*D_{i±1/2} = alpha*q + phi*D_m = disp_int (compute_dispersion_1D) and phi*D_m = porosity*diff_cent (D_m_eff).
+                !> r_{i-1} of the first cell is the inner boundary radius r_min and r_{i+1} of the last cell the outer boundary radius r_max.
+                do i=1,n !> Loop over all radial cells
+                    D_m_eff=0d0 !> no molecular diffusion unless provided
+                    if (allocated(this%tpt_props_heterog%diff_cent) .and. allocated(this%tpt_props_heterog%porosity)) then
+                        D_m_eff=this%tpt_props_heterog%porosity(i)*this%tpt_props_heterog%diff_cent(i) !> phi_i*D_m,i [L²/T]
+                    end if
+                    if (i>1) then
+                        r_im1=mesh%targets(i-1)%coord(1) !> r_{i-1} [L]
+                    else
+                        r_im1=mesh%r_min !> inner boundary radius [L]
+                    end if
+                    if (i<n) then
+                        r_ip1=mesh%targets(i+1)%coord(1) !> r_{i+1} [L]
+                    else
+                        r_ip1=mesh%r_max !> outer boundary radius [L]
+                    end if
+                    a=D_m_eff/(2d0*mesh%targets(i)%coord(1)*(r_ip1-r_im1)) !> cylindrical term D_m/(2 r_i (r_{i+1}-r_{i-1})) [1/T]
+                    if (i<n) then
+                        this%trans_mat%super(i)=this%tpt_props_heterog%disp_int(i+1)/(mesh%Delta_r(i)*(r_ip1-mesh%targets(i)%coord(1))) + a !> T_{i,i+1} [1/T]
+                    end if
+                    if (i>1) then
+                        this%trans_mat%sub(i-1)=this%tpt_props_heterog%disp_int(i)/(mesh%Delta_r(i)*(mesh%targets(i)%coord(1)-r_im1)) - a !> T_{i,i-1} [1/T]
+                    else
+                        b=this%tpt_props_heterog%disp_int(1)/(mesh%Delta_r(1)*(mesh%targets(1)%coord(1)-r_im1)) - a !> T_{1,0}: coupling of the first cell to the inflow boundary [1/T]
+                    end if
                 end do
-                b=5d-1*mesh%Delta_r(n) !> Compute distance to left interface: a = rᵢ - rᵢ₋₁ [L]
-                a=mesh%targets(n)%coord(1)-mesh%targets(n-1)%coord(1) !> Compute distance to right interface: b = rᵢ₊₁ - rᵢ [L]
-                this%trans_mat%sub(i-1)=2d0*this%tpt_props_heterog%disp_int(n)/(a*(a+b)) !> Subdiagonal: Tᵢ,ᵢ₋₁ = 2Dᵢ₋₁/₂/(a·(a+b)) (dispersion only, no advection) [1/T]
+                !> Equal-volume radial cells give Courant = 1: every parcel moves exactly one cell per time step, so
+                !> the dispersion operator that acted on the parcel now in cell i is the one of cell i-1 (one-cell
+                !> upstream shift, as in the homogeneous scheme-2 branch): row i of T_prev = row i-1 of T.
+                this%trans_mat_prev%sub(1)=b !> T_prev,{2,1} = T_{1,0} (inflow interface, removed by the Robin BC) [1/T]
+                this%trans_mat_prev%super(1)=b !> T_prev,{1,2} = T_{0,1} (virtual upstream cell, removed by the Robin BC) [1/T]
+                do i=2,n-1 !> Loop over interior cells
+                    this%trans_mat_prev%super(i)=this%trans_mat%super(i-1) !> T_prev,{i,i+1} = T_{i-1,i} [1/T]
+                end do
+                do i=3,n !> Loop over cells with an upstream neighbour of the upstream cell
+                    this%trans_mat_prev%sub(i-1)=this%trans_mat%sub(i-2) !> T_prev,{i,i-1} = T_{i-1,i-2} [1/T]
+                end do
             else if (mesh%scheme.eq.3) then !> Upwind scheme (scheme=3) for radial Lagrangian case (commented out - not fully implemented)
                 !if (minval(this%tpt_props_heterog%flux)>=0d0 .or. maxval(this%tpt_props_heterog%flux)<0d0) then !> Check for uniform flux direction
                 !    sign_flux=sign(1d0,this%tpt_props_heterog%flux(1)) !> Extract flux sign

@@ -77,7 +77,7 @@ subroutine compute_Jacobian_rk_anal(this,drk_dlogc)
             this%activities(this%indices_aq_species(& !> Pass activities of catalyser species (H⁺, OH⁻, etc.)
             this%solid_chemistry%reactive_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),saturation,& !> Include saturation index for TST rate law
-            react_surfaces(i),this%solid_chemistry%temp,drk_dc_loc) !> Pass reactive surface area and temperature, receive ∂rₖ/∂log₁₀c in drk_dc_loc
+            react_surfaces(i),this%temp,drk_dc_loc) !> Pass reactive surface area and the water temperature (this%temp, not the solid's), receive ∂rₖ/∂log₁₀c in drk_dc_loc
         drk_dlogc(num_kin,this%indices_rk%cols(num_kin)%col_1)=drk_dc_loc !> Store local gradient in full Jacobian at appropriate columns (temporary workaround for sparse storage)
         deallocate(drk_dc_loc) !> Deallocate local gradient vector before next iteration
     end do !> End loop over mineral kinetic reactions

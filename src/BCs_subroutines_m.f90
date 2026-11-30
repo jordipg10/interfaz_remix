@@ -34,7 +34,7 @@ module BCs_subroutines_m
 
         integer(kind=4) :: n
         real(kind=8) :: q_inf
-        real(kind=8) :: dx2_inv, D1_dx2
+        real(kind=8) :: dx2_inv
 
         n = this%spatial_discr%Num_targets
 
@@ -45,17 +45,17 @@ module BCs_subroutines_m
             type is (mesh_1D_Euler_homog_c)
                 dx2_inv = 1d0 / (mesh%Delta_x**2)
                 if (mesh%targets_flag == 1) then
-                    !> Edge-centred finite differences
+                    !> Edge-centred finite differences: both Dirichlet nodes hold the boundary waters, so they
+                    !> are removed from the implicit and the explicit operator in both transport modes
+                    !> (bd_mat and bd_mat_prev stay 0, the boundary values enter through the node targets)
                     this%trans_mat%diag(1)  = 0d0
                     this%trans_mat%super(1) = 0d0
                     this%trans_mat%diag(n)  = 0d0
                     this%trans_mat%sub(n-1) = 0d0
                     this%trans_mat_prev%diag(1)  = 0d0
                     this%trans_mat_prev%super(1) = 0d0
-                    D1_dx2 = this%tpt_props_heterog%disp_cent(n-1) * dx2_inv
-                    this%trans_mat_prev%diag(n) = this%trans_mat_prev%diag(n) &
-                        - (this%tpt_props_heterog%disp_cent(n-1) + this%tpt_props_heterog%disp_cent(n-2)) * dx2_inv
-                    this%bd_mat_prev(2) = D1_dx2
+                    this%trans_mat_prev%diag(n)  = 0d0
+                    this%trans_mat_prev%sub(n-1) = 0d0
                 else if (mesh%targets_flag == 0 .and. mesh%scheme == 1) then
                     !> Cell-centred FD, traditional scheme
                     call apply_Dirichlet_CCFD_trad_1D(this, mesh, n, dx2_inv)
@@ -123,11 +123,25 @@ module BCs_subroutines_m
             type is (mesh_1D_Euler_homog_c)
                 dx2_inv = 1d0 / (mesh%Delta_x**2)
                 if (mesh%targets_flag == 1) then
-                    !> ECFD
+                    !> ECFD: prescribed inflow node, image-cell reflection at the outflow node
+                    !> (disp_int(n) is the dispersion at the last node, disp_cent only has n-1 cells)
                     this%trans_mat%diag(1)  = 0d0
                     this%trans_mat%super(1) = 0d0
-                    this%trans_mat%sub(n-1) = 2d0 * this%tpt_props_heterog%disp_cent(n) * dx2_inv
+                    this%trans_mat%sub(n-1) = 2d0 * this%tpt_props_heterog%disp_int(n) * dx2_inv
                     this%trans_mat%diag(n)  = this%trans_mat%diag(n) - this%trans_mat%sub(n-1)
+                    this%trans_mat_prev%diag(1)  = 0d0
+                    this%trans_mat_prev%super(1) = 0d0
+                    if (this%Lagr_flag) then
+                        !> Lagrangian: shifted explicit stencil, the outflow node exchanges dispersive
+                        !> mass with its neighbour and with the outflow boundary water
+                        this%bd_mat_prev(2) = this%tpt_props_heterog%disp_int(n) * dx2_inv
+                        this%trans_mat_prev%diag(n) = this%trans_mat_prev%diag(n) &
+                            - this%trans_mat_prev%sub(n-1) - this%bd_mat_prev(2)
+                    else
+                        !> Eulerian: the explicit operator uses the same boundary rows as the implicit one
+                        this%trans_mat_prev%sub(n-1) = this%trans_mat%sub(n-1)
+                        this%trans_mat_prev%diag(n)  = this%trans_mat%diag(n)
+                    end if
                 else if (mesh%targets_flag == 0 .and. mesh%scheme == 1) then
                     !> CCFD traditional
                     call apply_Dir_Neu_CCFD_trad_1D(this, mesh, n, dx2_inv)
@@ -229,6 +243,19 @@ module BCs_subroutines_m
                             !> transport (dispersion) matrix row sum is zero. The advective inflow
                             !> of conc_inf is handled by the boundary-water mixing in the WMA.
                             this%trans_mat%diag(1) = this%trans_mat%diag(1) - this%trans_mat%super(1)
+                            !> Previous-step (one-cell upstream shifted, Courant = 1) matrix, which builds X_mat
+                            !> and hence the explicit (theta_t=0) mixing ratios; same treatment as
+                            !> apply_Robin_Neu_CCFD_prop_1D:
+                            !> - row 1: the parcel is the inflow boundary water, no dispersive mixing (X row = [1,0]);
+                            !> - row 2: the parcel comes from cell 1, whose inflow face has zero dispersive flux;
+                            !> - row n: the parcel comes from cell n-1, whose downstream neighbour (old cell n
+                            !>   parcel) is now the outflow boundary water -> bd_mat_prev(2) = T_{n-1,n}.
+                            this%trans_mat_prev%super(1) = 0d0
+                            this%trans_mat_prev%diag(2) = this%trans_mat_prev%diag(2) + this%trans_mat_prev%sub(1)
+                            this%trans_mat_prev%sub(1) = 0d0
+                            this%bd_mat_prev(2) = this%trans_mat%super(n-1)
+                            this%trans_mat_prev%diag(n) = this%trans_mat_prev%diag(n) &
+                                - this%trans_mat_prev%sub(n-1) - this%bd_mat_prev(2)
                         else if (.not. this%tpt_props_heterog%homog_flag) then
                             !> Eulerian heterogeneous Robin inflow
                             a = mesh%Delta_r(1)

@@ -122,6 +122,8 @@ module PDE_transient_m
         procedure :: allocate_mix_conc_indices                   !< Allocate WMA water indices
         procedure :: write_mixing_ratios_conc_rows               !< Write dense concentration mixing ratios (lambdas) by rows to file
         procedure :: write_mixing_ratios_R_rows                  !< Write dense reaction mixing ratios (A^{-1}) by rows to file
+        procedure :: write_mixing_ratios_conc_bin                !< Write dense concentration mixing ratios (lambdas) by rows to binary stream file
+        procedure :: write_mixing_ratios_R_bin                   !< Write dense reaction mixing ratios (A^{-1}) by rows to binary stream file
     !> Computation procedures
         procedure(compute_F_mat_PDE), public, deferred :: compute_F_mat_PDE   !< Compute storage matrix (deferred)
         !procedure :: compute_E_mat                                    !< Compute external matrix
@@ -488,8 +490,11 @@ module PDE_transient_m
     !******************************************************************************************************************************
         !> \brief Check if transient PDE object is fully initialized
         !> \details
-        !>   Returns .true. only if both required pointer fields are associated
-        !>   and the spatial discretization has been built (targets defined).
+        !>   Returns .true. only if both discretisations are allocated and the spatial
+        !>   discretization has been built (targets defined), which is what the reactive
+        !>   transport object needs from the transport object. The transport matrices
+        !>   (F_mat, A_mat, ...) are not required: they are never built when the mixing
+        !>   ratios are read from file (option_lambdas = 1, read_transport_data_WMA).
         !>   This guards against polymorphic assignment of an uninitialised object.
         !> \param[in] this The PDE object
         !> \return res .true. if spatial_discr and time_discr are valid
@@ -500,7 +505,6 @@ module PDE_transient_m
             if (.not. allocated(this%spatial_discr)) return
             if (.not. this%spatial_discr%Num_targets_defined) return
             if (.not. allocated(this%time_discr)) return
-            if (.not. allocated(this%F_mat%diag)) return
             is_initialized = .true.
         end function is_initialized
 
@@ -700,26 +704,36 @@ module PDE_transient_m
         !> \details Each row corresponds to one target water. The first column is the
         !>   inflow boundary lambda, columns 2..N+1 are the domain target lambdas
         !>   (contribution of each domain target water), and the last column (N+2) is the
-        !>   outflow boundary lambda.
+        !>   outflow boundary lambda. A boundary column that is zero for every target
+        !>   (no inflow or no outflow boundary water mixes into the domain) is not written,
+        !>   so the file has N, N+1 or N+2 columns.
         !> \param[in] filename Full path of the output file
         subroutine write_mixing_ratios_conc_rows(this,filename)
             implicit none
             class(PDE_transient_c) :: this
             character(len=*), intent(in) :: filename
-            integer(kind=4) :: i,j,n,unit
+            integer(kind=4) :: i,n,unit,first_col,last_col
+            real(kind=8), allocatable :: row(:) !> Full row: inflow lambda, domain lambdas 1..N, outflow lambda
             n=this%spatial_discr%Num_targets
             if (.not. allocated(this%mixing_ratios_mat_conc_mesh) .or. &
                 .not. allocated(this%mixing_ratios_mat_conc_bd)) then
                 print *, "WARNING: write_mixing_ratios_conc_rows: dense mixing ratio matrices not allocated, skipping output"
                 return
             end if
+            first_col=1
+            if (all(this%mixing_ratios_mat_conc_bd(:,1)==0d0)) first_col=2 !> Skip identically zero inflow column
+            last_col=n+2
+            if (all(this%mixing_ratios_mat_conc_bd(:,2)==0d0)) last_col=n+1 !> Skip identically zero outflow column
+            allocate(row(n+2))
             open(newunit=unit,file=filename,status='replace',action='write')
             do i=1,n
-                write(unit,'(*(es23.15,1x))') this%mixing_ratios_mat_conc_bd(i,1), &
-                    (this%mixing_ratios_mat_conc_mesh(j,i), j=1,n), &
-                    this%mixing_ratios_mat_conc_bd(i,2)
+                row=[this%mixing_ratios_mat_conc_bd(i,1), &
+                    this%mixing_ratios_mat_conc_mesh(1:n,i), &
+                    this%mixing_ratios_mat_conc_bd(i,2)]
+                write(unit,'(*(es23.15,1x))') row(first_col:last_col)
             end do
             close(unit)
+            deallocate(row)
         end subroutine
 
         !> \brief Write dense reaction mixing ratios by rows to a file
@@ -741,6 +755,56 @@ module PDE_transient_m
             open(newunit=unit,file=filename,status='replace',action='write')
             do i=1,n
                 write(unit,'(*(es23.15,1x))') this%A_mat_inv(i,1:n)
+            end do
+            close(unit)
+        end subroutine
+
+        !> \brief Write dense concentration mixing ratios (lambdas) by rows to a binary stream file
+        !> \details Same row ordering as write_mixing_ratios_conc_rows but unformatted (access='stream')
+        !>   and with a fixed layout: both boundary columns are always written, even when zero.
+        !>   Header: int32 N (number of domain targets), int32 N+2 (number of columns).
+        !>   Body: N rows written consecutively, each row = N+2 real64 values
+        !>   (inflow lambda, domain lambdas 1..N, outflow lambda).
+        !> \param[in] filename Full path of the output file
+        subroutine write_mixing_ratios_conc_bin(this,filename)
+            implicit none
+            class(PDE_transient_c) :: this
+            character(len=*), intent(in) :: filename
+            integer(kind=4) :: i,j,n,unit
+            n=this%spatial_discr%Num_targets
+            if (.not. allocated(this%mixing_ratios_mat_conc_mesh) .or. &
+                .not. allocated(this%mixing_ratios_mat_conc_bd)) then
+                print *, "WARNING: write_mixing_ratios_conc_bin: dense mixing ratio matrices not allocated, skipping output"
+                return
+            end if
+            open(newunit=unit,file=filename,status='replace',action='write',form='unformatted',access='stream')
+            write(unit) n, n+2
+            do i=1,n
+                write(unit) this%mixing_ratios_mat_conc_bd(i,1), &
+                    (this%mixing_ratios_mat_conc_mesh(j,i), j=1,n), &
+                    this%mixing_ratios_mat_conc_bd(i,2)
+            end do
+            close(unit)
+        end subroutine
+
+        !> \brief Write dense reaction mixing ratios by rows to a binary stream file
+        !> \details Same layout as write_mixing_ratios_R_rows but unformatted (access='stream').
+        !>   Header: int32 N, int32 N. Body: N rows of N real64 values (row i of A^{-1}).
+        !> \param[in] filename Full path of the output file
+        subroutine write_mixing_ratios_R_bin(this,filename)
+            implicit none
+            class(PDE_transient_c) :: this
+            character(len=*), intent(in) :: filename
+            integer(kind=4) :: i,n,unit
+            n=this%spatial_discr%Num_targets
+            if (.not. allocated(this%A_mat_inv)) then
+                print *, "WARNING: write_mixing_ratios_R_bin: A_mat_inv not allocated, skipping output"
+                return
+            end if
+            open(newunit=unit,file=filename,status='replace',action='write',form='unformatted',access='stream')
+            write(unit) n, n
+            do i=1,n
+                write(unit) this%A_mat_inv(i,1:n)
             end do
             close(unit)
         end subroutine

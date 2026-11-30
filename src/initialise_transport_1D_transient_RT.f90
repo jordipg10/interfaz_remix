@@ -138,6 +138,7 @@ subroutine initialise_transport_1D_transient_RT(this,path,root,mesh_type)
             select type (mesh=>this%spatial_discr) !> Polymorphic type selection to determine flux computation method
             class is (spatial_discr_rad_c) !> If mesh is radial (cylindrical/spherical symmetry)
                 call my_props_tpt%compute_flux_rad(mesh,this%BCs%caudal_inf) !> Compute radial flux field q(r) from flow rate and radial geometry [L/T]
+                call my_props_tpt%compute_source_term_rad(mesh,this%BCs%caudal_inf) !> Compute radial source/sink term r = dq/dr = -Q/(2πbr²) at cell centres [1/T]
             class default !> If mesh is 1D Cartesian (homogeneous or heterogeneous)
                 call my_props_tpt%compute_flux_lin(this%BCs%flux_inf,mesh) !> Compute linear flux field q(x) = q_inf (uniform Darcy flux) [L/T]
             end select

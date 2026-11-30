@@ -99,7 +99,7 @@ contains
 
     !> \brief Set the volume of local chemistry
     !> \param this Local chemistry object
-    !> \param vol [optional] Volume in m^3
+    !> \param vol [optional] Volume in L (default 1)
     subroutine set_volume(this,vol)
         class(local_chemistry_c) :: this
         real(kind=8), intent(in), optional :: vol

@@ -206,8 +206,6 @@ subroutine write_mesh_bin(this, dir, root)
 
     close(ubin)
 
-    write(*,'(A)') ' Wrote mesh binary: '//base//'.bin (+ _meta.txt)'
-
     deallocate(val, xc, yc, min_rate)
 
 contains

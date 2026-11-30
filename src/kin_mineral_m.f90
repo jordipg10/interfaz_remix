@@ -44,11 +44,14 @@ module kin_mineral_m
     !> - species(:) - array of reactants/products (mineral + aqueous species)
     !> - stoichiometry(:) - stoichiometric coefficients
     !> - num_species - total number of species
-    !> - num_aq_rk - number of aqueous species in reaction
-    !> - indices_aq_phase(:) - indices of aqueous species in aqueous phase
+    !> - num_aq_rk - number of rate-controlling aqueous species: the variable-activity aqueous species of the
+    !>   stoichiometry followed by the catalysers of the rate law that are not among them (e.g. CO2(aq) for calcite)
+    !> - indices_aq_phase(:) - indices of the rate-controlling aqueous species in aqueous phase
     !>
     !> Additional attributes:
     !> - params - mineral kinetic parameters (k, Ea, surface area, catalysts)
+    !> - num_aq_rk_stoich - how many of the rate-controlling species belong to the stoichiometry (positions
+    !>   1:num_aq_rk_stoich of indices_aq_phase)
     !>
     !> Rate law components:
     !> 1. Intrinsic rate constant k [mol/m²/s] - mineral-specific
@@ -73,9 +76,16 @@ module kin_mineral_m
         !> - catalyzer parameters - exponents for H⁺, OH⁻, ligands
         !> - parallel reactions - multiple mechanisms (e.g., acid, neutral, base)
         type(kin_mineral_params_c) :: params !< Mineral kinetic parameters for rate computation
+        !> \var num_aq_rk_stoich Number of rate-controlling aqueous species that belong to the reaction stoichiometry
+        !> They occupy positions 1:num_aq_rk_stoich of indices_aq_phase (and of indices_react_species, conc_sp,
+        !> drk_dlogc...); the catalysers of the rate law that are not stoichiometric species follow, with
+        !> indices_react_species = 0 (ν = 0: they do not enter the saturation index), so that
+        !> num_aq_rk = num_aq_rk_stoich + number of such catalysers (set in set_indices_aq_phase_min).
+        !> The "last aqueous species" of the time scaling is indices_aq_phase(num_aq_rk_stoich).
+        integer(kind=4) :: num_aq_rk_stoich=0 !< Rate-controlling aqueous species of the stoichiometry (first ones) [-]
         !> \var time_scaling Flag to enable explicit time scaling of the reaction rate
-        !> If .true., the reaction rate and its Jacobian are scaled by the last aqueous
-        !> species activity and time**(-m) (see compute_rk_Jac_rk_anal). Default .false.
+        !> If .true., the reaction rate and its Jacobian are scaled by the activity of the last aqueous
+        !> species of the stoichiometry and time**(-m) (see compute_rk_Jac_rk_anal). Default .false.
         logical :: time_scaling = .false. !< Apply time scaling to mineral reaction rate (default: off)
     contains
         !> Setter methods
@@ -102,11 +112,13 @@ module kin_mineral_m
     !> step only) and clears it otherwise, and closes the file afterwards (close_kin_mineral_dbg); the traced
     !> procedures only test the switch and write. Default off: nothing is written unless a solver arms the
     !> switch. dbg_kin_mineral_unit=-1 means "not open": the traces then fall back to standard output.
+    !> The whole trace (file included) is disabled while dbg_kin_mineral_max_step<=0 (the default):
+    !> open_kin_mineral_dbg is then a no-op and the solvers never arm dbg_kin_mineral.
     public :: open_kin_mineral_dbg, close_kin_mineral_dbg
     logical, public :: dbg_kin_mineral = .false. !< .true. only while the first target water is being solved within the first dbg_kin_mineral_max_step steps
     integer, public :: dbg_kin_mineral_unit = -1 !< output unit of the trace file (opened by the solver; -1 = not open, write to stdout)
     integer, public :: dbg_kin_mineral_step = 0 !< current time step (set by the solver each step), written in each block header
-    integer, public :: dbg_kin_mineral_max_step = 1 !< trace only the first this-many time steps of the simulation (1 = first step only)
+    integer, public :: dbg_kin_mineral_max_step = 0 !< trace only the first this-many time steps of the simulation (0 = trace disabled, no file written; 1 = first step only)
         
     interface
         !> \brief Computes mineral dissolution/precipitation reaction rate
@@ -215,10 +227,12 @@ contains
     !> \brief Opens the [RK-DBG]/[DRK-DBG] trace file of the mineral kinetic rate and gradient and writes its legend
     !> \details Called by the reactive transport solver once before its time loop. Replaces any previous file.
     !>          After this call dbg_kin_mineral_unit holds the unit the two traced subroutines write to.
+    !>          No-op (no file created) while the trace is disabled (dbg_kin_mineral_max_step<=0).
     !> \param[in] path Full path of the trace file (<dir><root>_kin_mineral_dbg.out)
     subroutine open_kin_mineral_dbg(path)
         implicit none
         character(len=*), intent(in) :: path !< Full path of the trace file
+        if (dbg_kin_mineral_max_step<=0) return !< trace disabled: do not write the file
         if (dbg_kin_mineral_unit/=-1) close(dbg_kin_mineral_unit) !< a previous trace file left open
         open(newunit=dbg_kin_mineral_unit, file=path, status='replace', action='write')
         write(dbg_kin_mineral_unit,'(A)') '[KIN-MIN-DBG] Debug trace of the mineral kinetic reaction rate, of its gradient and of the saturation index'
@@ -264,39 +278,47 @@ contains
         this%time_scaling=time_scaling !< Assign time-scaling flag
     end subroutine
                        
-    !> \brief Maps aqueous species indices from reaction to aqueous phase
-    !> \details Links each aqueous species in the mineral reaction to its corresponding index in the
+    !> \brief Maps the rate-controlling aqueous species of the reaction to the aqueous phase
+    !> \details Links each aqueous species the mineral reaction rate depends on to its index in the
     !>          global aqueous phase array. Essential for accessing concentrations and activities during
-    !>          rate calculations in reactive transport.
+    !>          rate calculations in reactive transport, and defines the slots of the reaction-local
+    !>          Jacobian (compute_drk_dlogc_mineral, set_indices_rk).
     !>
     !> Process:
-    !> 1. Allocate index array (size = num_species - 1, excluding mineral itself)
-    !> 2. Loop through aqueous species in reaction
-    !> 3. Search for each species in aqueous phase
-    !> 4. Store phase index for rapid access
-    !> 5. Error if species not found (inconsistent system setup)
+    !> 1. Loop through the species of the stoichiometry; keep the variable-activity aqueous ones
+    !>    (positions 1:num_aq_rk_stoich; indices_react_species gives their stoichiometry position)
+    !> 2. Append the catalysers of the rate law (params%cat_indices) that are not among them, e.g. CO2(aq)
+    !>    for the carbonate mechanism of calcite: the rate depends on their activity, so their derivative
+    !>    needs a slot too (indices_react_species = 0: no stoichiometry position, ν = 0)
+    !> 3. Error if a species is not found in the aqueous phase (inconsistent system setup)
     !>
     !> Physical meaning:
     !> - Enables efficient lookup: c[indices_aq_phase[i]] gives concentration of species i
     !> - Critical for coupled reactive transport: map local reaction to global phase
     !> - Validates chemical system consistency
     !>
+    !> \note Must be called after the kinetic parameters (catalysers) have been read (read_kinetics_DB).
+    !>
     !> \param[inout] this Kinetic mineral reaction object
     !> \param[in] aq_phase Aqueous phase containing all dissolved species
+    !> \param[in] species Chemical system species array
     subroutine set_indices_aq_phase_min(this,aq_phase,species)
         implicit none !< Enforce explicit variable declarations
         class(kin_mineral_c) :: this !< Kinetic mineral reaction object
         class(aq_phase_c), intent(in) :: aq_phase !< Aqueous phase with all dissolved species
         class(species_c), intent(in) :: species(:) !< Chemical system species array
         
-        integer(kind=4) :: i !< Loop counter over species in reaction
+        integer(kind=4) :: i !< Loop counter over species in reaction / catalysers
         integer(kind=4) :: aq_species_ind !< Index of species in aqueous phase
+        integer(kind=4) :: num_cat !< Number of catalysers of the rate law (0 if no kinetic parameters were set)
         logical :: flag !< TRUE if species found in aqueous phase, FALSE otherwise
         integer(kind=4), allocatable :: temp_indices(:) !< Temporary array for aq phase indices
         integer(kind=4), allocatable :: temp_react_sp(:) !< Temporary array for reaction species indices
         
-        !> First pass: count variable-activity aqueous species
-        allocate(temp_indices(this%num_species), temp_react_sp(this%num_species))
+        num_cat=0
+        if (allocated(this%params%cat_indices)) num_cat=this%params%num_cat
+        !> First pass: count variable-activity aqueous species of the stoichiometry
+        allocate(temp_indices(this%num_species+num_cat), temp_react_sp(this%num_species+num_cat))
         this%num_aq_rk=0
         do i=1,this%num_species
             call aq_phase%is_species_in_aq_phase(species(this%species_ind(i)),flag,aq_species_ind)
@@ -315,6 +337,23 @@ contains
                 temp_react_sp(this%num_aq_rk)=i !< reaction-species position for stoichiometry lookup
             end if
         end do
+        this%num_aq_rk_stoich=this%num_aq_rk
+        
+        !> Second pass: catalysers of the rate law outside the stoichiometry also control the rate
+        do i=1,num_cat
+            aq_species_ind=this%params%cat_indices(i)
+            if (aq_species_ind < 1 .or. aq_species_ind > aq_phase%num_species) then
+                write(0,*) "ERROR in set_indices_aq_phase_min:"
+                write(0,*) "  Reaction: ", trim(this%name)
+                write(0,*) "  Catalyser ", i, " has aqueous phase index ", aq_species_ind
+                write(0,*) "  aq_phase%num_species=", aq_phase%num_species
+                error stop "Error: Catalyser of kinetic mineral reaction not found in aqueous phase during index mapping."
+            end if
+            if (any(temp_indices(1:this%num_aq_rk)==aq_species_ind)) cycle !< already a slot (stoichiometric species or repeated catalyser)
+            this%num_aq_rk=this%num_aq_rk+1
+            temp_indices(this%num_aq_rk)=aq_species_ind
+            temp_react_sp(this%num_aq_rk)=0 !< not in the stoichiometry: ν = 0
+        end do
         
         call this%allocate_indices_aq_phase_kin_react(this%num_aq_rk)
         this%indices_aq_phase(1:this%num_aq_rk) = temp_indices(1:this%num_aq_rk)
@@ -328,9 +367,9 @@ contains
     !>          reactions, and rate constant(s).
     !>
     !> Output format (plain text):
-    !> - Line 1: Activation energy Ea [kJ/mol]
+    !> - Line 1: Activation energy Ea [J/mol]
     !> - Line 2: Number of parallel reaction mechanisms
-    !> - Line 3+: Rate constant(s) k [mol/m²/s] for each mechanism
+    !> - Line 3: Rate constant(s) k [mol/m²/s], one value per mechanism
     !>
     !> Physical interpretation:
     !> - Ea controls temperature sensitivity: larger Ea → stronger T-dependence
@@ -344,17 +383,25 @@ contains
         class(kin_mineral_c), intent(in) :: this !< Kinetic mineral reaction object with parameters
         integer(kind=4), intent(in) :: unit !< File unit number for output (pre-opened file)
         
-        !> Write activation energy [kJ/mol]
+        !> Each value needs its own edit descriptor: a format with only the A30 label is reused by
+        !> format reversion for the numbers, which then come out as the raw bytes of the real/integer
+        !> Write activation energy [J/mol] (stored in J/mol, see read_kinetics_DB)
         !> Controls temperature dependence via Arrhenius: k(T) = k₀*exp(-Ea/(RT))
-        write(unit,"(10x,A30/)") "Activation energy [kJ/mol]: ", this%params%act_energy
+        write(unit,"(10x,A30,ES15.5/)") "Activation energy [J/mol]: ", this%params%act_energy
         
         !> Write number of parallel reaction mechanisms
         !> Common: 3 mechanisms (acid, neutral, base) for mineral dissolution
-        write(unit,"(10x,A30/)") "Number of parallel reactions: ", this%params%num_par_reacts
+        write(unit,"(10x,A30,I5/)") "Number of parallel reactions: ", this%params%num_par_reacts
         
         !> Write rate constant(s) [mol/m²/s]
-        !> If multiple mechanisms, k is array with one value per mechanism
-        write(unit,"(10x,A30/)") "Rate constant(s) [mol/m2/s]: ", this%params%k
+        !> If multiple mechanisms, k is array with one value per mechanism (the unlimited format item
+        !> must be the last one, so the blank line is written separately)
+        if (allocated(this%params%k)) then
+            write(unit,"(10x,A30,*(ES15.5))") "Rate constant(s) [mol/m2/s]: ", this%params%k
+        else
+            write(unit,"(10x,A30)") "Rate constant(s) [mol/m2/s]: "
+        end if
+        write(unit,*)
     end subroutine
        
     !> \brief Writes complete mineral reaction information to file
@@ -368,7 +415,7 @@ contains
     !>    - Equilibrium constant
     !>    - Reaction type identifier
     !> 2. From write_params (mineral-specific):
-    !>    - Activation energy Ea [kJ/mol]
+    !>    - Activation energy Ea [J/mol]
     !>    - Number of parallel mechanisms
     !>    - Rate constant(s) k [mol/m²/s]
     !>

@@ -41,27 +41,30 @@
 !> end
 !> ```
 !>
-!> @param[in,out] this Transport object (transport_1D_transient_c) - modified with mixing data
+!> @param[in,out] this Transport object (transport_1D_transient_c) with its spatial discretisation already set
+!>                     (initialise_PDE) - modified with mixing data
 !> @param[in] dir Directory for data file
 !> @param[in] root Root name of the data file (file will be root//'_WMA_lambdas.dat')
 !>
 !> @note Upstream/downstream is determined by comparing each water index to the target water index
+!> @note The number of target waters of the file must equal the number of targets of the mesh
 !>
 !> @see allocate_mix_conc_indices
 !>
 !> Algorithm overview:
 !> 1. Open '_WMA_lambdas.dat' file
 !> 2. First pass: Count target waters and read dimensions for concentration and reaction mixing ratios
-!> 3. Allocate spatial discretization, mixing ratio arrays and mixing index arrays
+!> 3. Check the number of target waters against the mesh (read before by initialise_PDE), allocate mixing ratio
+!>    arrays and mixing index arrays
 !> 4. Second pass: Read mixing ratio values and mixing water indices for both sections
 !> 5. Reorder mixing data: separate current, upstream, and downstream waters (for both sections)
-!> 6. Store the reaction mixing ratios in the concentration layout (zero for conc-only waters)
+!> 6. Renormalise the concentration mixing ratios of each target to sum exactly to 1 (file rounding)
+!> 7. Store the reaction mixing ratios in the concentration layout (zero for conc-only waters)
 !>
 !> @author Jordi Petchamé-Guerrero
 !> @date 2025
 !>
 subroutine read_transport_data_WMA(this,dir,root)
-    use spatial_discr_1D_m, only: mesh_1D_Euler_homog_c     !< 1D Eulerian homogeneous mesh class
     use transport_transient_m, only: transport_1D_transient_c !< Transient 1D transport class
     use arrays_m, only: real_array_c, int_array_c            !< Real and integer array classes
 
@@ -85,6 +88,8 @@ subroutine read_transport_data_WMA(this,dir,root)
     type(int_array_c) :: mix_react_indices                    !< Reaction mixing water indices, same layout as mixing_ratios_R_reord (+2 counts)
     logical :: has_react_ratios                                !< Flag: .true. if MIXING RATIOS REACTIONS section was found
     logical :: has_react_waters                                !< Flag: .true. if MIXING WATERS REACTIONS section was found
+    real(kind=8) :: lambda_sum                                !< Sum of the concentration mixing ratios of a target water (1 up to the rounding of the file)
+    real(kind=8), parameter :: sum_tol = 1d-6                 !< Largest deviation of that sum from 1 accepted as rounding of the file
 
     unit = 59                                                !< Set file unit number for I/O operations
     has_react_ratios = .false.                                !< Initialise: assume no reaction ratios section
@@ -125,9 +130,16 @@ subroutine read_transport_data_WMA(this,dir,root)
         dims_R = dims_conc(1:num_targets)                    !< Copy concentration dimensions as reaction dimensions
     end if                                                   !< End fallback check
 
-    !> Allocate spatial discretization
-    allocate(mesh_1D_Euler_homog_c :: this%spatial_discr)     !< Polymorphic allocation of 1D Euler mesh
-    call this%spatial_discr%set_Num_targets(num_targets)      !< Set number of target waters in the mesh
+    !> Spatial discretisation: the mesh (targets, coordinates, cell sizes) must have been read before by
+    !> initialise_PDE, since the chemistry initialisation and the output need it. Here only the number of
+    !> target waters of the file is checked against it
+    if (.not. allocated(this%spatial_discr)) then
+        error stop "read_transport_data_WMA: the spatial discretisation must be set (initialise_PDE) before reading the mixing ratios"
+    else if (this%spatial_discr%Num_targets /= num_targets) then
+        print *, "read_transport_data_WMA: ", num_targets, " target waters in "//dir//root//"_WMA_lambdas.dat, ", &
+            this%spatial_discr%Num_targets, " targets in the mesh"
+        error stop "read_transport_data_WMA: number of target waters in _WMA_lambdas.dat does not match the mesh"
+    end if
 
     !> Allocate mixing ratio arrays (concentration and reaction)
     call mixing_ratios_conc%allocate_array(num_targets)       !< Allocate temp concentration mixing ratio columns
@@ -177,6 +189,19 @@ subroutine read_transport_data_WMA(this,dir,root)
                 mixing_ratios_R_reord, mix_react_indices)                  !< into [self, upstream..., downstream...] layout
         end if                                               !< End section label check
     end do                                                   !< End pass 2 main loop
+
+    !> The concentration mixing ratios of each target are a convex combination (they sum to 1, which the
+    !> lumped solvers check within CV_params%abs_tol): the file only carries a limited number of digits,
+    !> so each row is renormalised once its deviation from 1 is confirmed to be rounding
+    do i = 1, num_targets                                    !< Loop over each target water
+        lambda_sum = sum(this%mixing_ratios_conc%cols(i)%col_1)
+        if (abs(lambda_sum - 1d0) > sum_tol) then
+            print *, "read_transport_data_WMA: the concentration mixing ratios of target water ", i, &
+                " sum to ", lambda_sum
+            error stop "read_transport_data_WMA: concentration mixing ratios must sum to 1"
+        end if
+        this%mixing_ratios_conc%cols(i)%col_1 = this%mixing_ratios_conc%cols(i)%col_1 / lambda_sum
+    end do
 
     !> Stored reaction mixing ratios in the CONCENTRATION layout: each concentration mixing water
     !> gets the reaction ratio read for it (matched by water index), the others (boundary/recharge

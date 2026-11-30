@@ -373,7 +373,7 @@
             continue
         end if
     end do
-    ! close(unit) !> we close the file with target waters associated with their gases and/or gases
+    close(unit) !> release the unit: a later re-open of the same file would otherwise keep the end-of-file position
     ! this%waters_init=this%waters
     ! this%target_gases_init=this%target_gases
     ! if (allocated(this%target_gases)) then

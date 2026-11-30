@@ -110,7 +110,10 @@ subroutine solve_reactive_mixing_lump(this,dir,root,mixing_ratios_conc,mixing_ra
         else
             rtag = '_Euler_consistent'
         end if
-        open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        !> opened only when output variables are requested (no *_out_opts.dat file => no output file)
+        if (this%chem_out_options%num_vars>0) then
+            open(unit,file=dir//trim(root)//rtag//'_output.out',form="formatted",access="sequential",status="unknown")
+        end if
     end block
     !> Output headers/blocks are written per step by write_out_step_vars (honours chem_out_options%vars)
 

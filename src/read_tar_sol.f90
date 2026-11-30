@@ -404,6 +404,7 @@
             continue
         end if
     end do
+    close(unit) !> release the unit: a later re-open of the same file would otherwise keep the end-of-file position
     num_int=0 !> initialize the number of interfaces
     if (this%chem_syst%num_minerals > 0) then
         do i=2,this%num_target_solids-1
@@ -423,6 +424,7 @@
         end do
     end if
     call this%set_num_interfaces(num_int) !> set the total number of interfaces found
+    call this%set_ind_interfaces() !> indices of the interface target solids + allocate the interface eq reaction rates
     do i=1,this%num_target_solids
         call this%target_solids_init(i)%copy_solid_chemistry(this%target_solids(i)) !> we assign the initial target solids to the target solids
     end do

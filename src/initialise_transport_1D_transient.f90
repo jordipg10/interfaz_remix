@@ -78,6 +78,7 @@ subroutine initialise_transport_1D_transient(this,dir,root)
             select type (mesh=>this%spatial_discr)
             class is (spatial_discr_rad_c)
                 call my_props_tpt%compute_flux_rad(mesh,this%BCs%caudal_inf)
+                call my_props_tpt%compute_source_term_rad(mesh,this%BCs%caudal_inf)
             class default
                 call my_props_tpt%compute_flux_lin(this%BCs%flux_inf,mesh)
             end select

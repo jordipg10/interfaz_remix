@@ -39,8 +39,18 @@
 !> (rows of non-participating primaries removed), solved with LAPACK `dgelsd` (SVD-based,
 !> rank-revealing). This fallback triggers when Option A is underdetermined (fewer participating
 !> primaries than equilibrium reactions) or fails (LAPACK error, rank deficiency,
-!> excessive weighted residual). A noise-level primary signal does not trigger it: \f$R_e\f$ is
-!> then set to the placeholder `zero_tol`.
+!> excessive weighted residual). A noise-level signal does not trigger it: \f$R_e\f$ is then set
+!> to the placeholder `zero_tol`.
+!>
+!> **Noise level:** the fitted rows carry no reaction information when their largest
+!> \f$|\rho_{e,i}|\f$ does not exceed the uncertainty of \f$\rho_{e,v}\f$ itself: the Newton
+!> component residual \f$\|f\|_\infty = \|U\rho_{e,v}\|_\infty\f$ actually left by the speciation
+!> (the inconsistency between the species mass balances, bounded by `abs_tol` but usually far
+!> smaller after quadratic convergence) plus the roundoff of forming \f$\rho_{e,i} = c_i - \hat{c}_i\f$
+!> (`mb_eps_factor` ulps of the concentrations, the same allowance as the mass balance check
+!> below). The floor therefore adapts to how far the Newton solve converged: a small equilibrium
+!> amount (e.g. \f$10^{-13}\f$ against a \f$0.1\f$ primary) is fitted when the residual resolves it,
+!> and only discarded when it does not.
 !>
 !> **Mass balance check:** unless \f$R_e\f$ is the placeholder, the computed amounts are verified
 !> against the species mass balance they must reproduce, \f$\rho_{e,i} = \lambda_r\,(S_{e,v}^T R_e)_i\f$.
@@ -111,7 +121,7 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
     integer(kind=4) :: i !> Row index (species) [-]
     integer(kind=4) :: j !> Column index (equilibrium reaction) [-]
     real(kind=8) :: zero_tol !> Tolerance below which concentrations are treated as zero [M/L³]
-    real(kind=8) :: noise_tol !> Effective tolerance combining absolute and relative checks [M/L³]
+    real(kind=8) :: noise_tol !> Noise level of the fitted rows of rho_{e,v}/lambda_r: Newton component residual plus roundoff [M/L³]
     real(kind=8) :: res_norm !> Weighted residual norm after least-squares solve [M/L³]
     real(kind=8) :: rhs_norm !> Weighted RHS norm for the relative residual check [M/L³]
     real(kind=8) :: c_floor !> Floor of the row-weight denominators [M/L³]
@@ -133,7 +143,6 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
     logical :: re_noise !> True when Re was set to the zero_tol placeholder (no reaction amounts computed) [-]
     real(kind=8), parameter :: w_sec_factor = 1d-1 !> Down-weighting factor for secondary species in Option B [-]
     real(kind=8), parameter :: w_floor_rel = 1d-8 !> Relative floor for row-weight denominators: |c_i| is floored at w_floor_rel*max|c| so the weight spread stays within 1/rcond_tol and near-zero primaries (e.g. the exchange free site) do not swamp the fit [-]
-    real(kind=8), parameter :: rel_tol = 1d-12 !> Relative tolerance: differences below rel_tol * |c| are roundoff noise [-]
     real(kind=8), parameter :: rcond_tol = 1d-8 !> RCOND for dgelsd: singular values below rcond_tol*max(sv) are treated as zero, regularizing ill-conditioned (near-collinear) reaction directions [-]
     real(kind=8), parameter :: res_rel_tol = 1d-6 !> Relative residual threshold for solution quality check [-]
     real(kind=8), parameter :: mb_eps_factor = 1d1 !> Roundoff allowance of the mass balance checks, in ulps of the concentrations entering rho_{e,v} (a few ulps: subtractions in different operation order than Newton's residual) [-]
@@ -183,6 +192,11 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
     else
         this%contrib_rxn_amnt_eq = cv - cv_hat
     end if
+    !> Uncertainty of rho_{e,v}, shared by the noise checks and the mass balance check below: the
+    !> roundoff scale of each rho_i = c_i - c_hat_i and the Newton component residual f = U*rho
+    !> (what the speciation actually left, |f_k| <= abs_tol; U*S_{e,v}^T = 0 makes f independent of Re).
+    c_scale = max(abs(cv), abs(cv_hat))
+    f_newton = matmul(this%solid_chemistry%reactive_zone%speciation_alg%comp_mat, this%contrib_rxn_amnt_eq(1:n_v))
     associate(Se_nc => this%solid_chemistry%reactive_zone%stoich_mat(:,1:n_v)) !> S_{e,v} (n_eq x n_v) in place: same columns get_Se_nc_react_zone() copies
 !> Process
     !> Rows of the least-squares systems: only species with a nonzero stoichiometric column. A primary
@@ -216,11 +230,14 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
         !> Solve min || W*(S_1^T * Re - (c_1 - c_1_hat)/lambda_r) ||^2 over the participating primaries via dgelsd.
         c1 = this%get_c1() !> Retrieve current primary species concentrations after Newton [M/L³]
         m = n_pp
-        !> Relative tolerance check: if |c1 - cv_hat| is at roundoff level relative to |c1|,
-        !> the difference is pure floating-point noise and cannot be used to recover Re.
-        noise_tol = max(zero_tol, rel_tol * maxval(abs(c1(rows(1:m)))) / lambda_r)
+        !> Noise check: the participating primaries carry no reaction information when their largest
+        !> |rho_i| does not exceed the Newton component residual actually left by the speciation plus
+        !> the roundoff of forming rho_i (mb_eps_factor ulps of the concentrations, as in the mass
+        !> balance check). A relative tolerance on |c1| would discard legitimate small amounts: a
+        !> 1e-13 calcite amount against a 0.1 primary is resolved when Newton converged to ~1e-17.
+        noise_tol = max(zero_tol, (maxval(abs(f_newton)) + mb_eps_factor*epsilon(1d0)*maxval(c_scale(rows(1:m)))) / lambda_r)
         if (maxval(abs(this%contrib_rxn_amnt_eq(rows(1:m)))) / lambda_r < noise_tol) then !> Primary species difference at noise level?
-            Re = zero_tol !> Below roundoff: assign negligible placeholder value
+            Re = zero_tol !> Within the Newton residual / roundoff: assign negligible placeholder value
             re_noise = .true.
         else
             !> Row weights: w_i = 1/max(|c1_i|,|c1_hat_i|, floor) to equalise relative contribution.
@@ -282,10 +299,10 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
     !> ---- Option B: weighted overdetermined least-squares with the participating primaries and all secondaries ----
     if (use_fallback) then !> Enter fallback if Option A failed
         m = n_pp + n_v - n_p !> n_v - n_p = n_eq secondaries, so m >= n_eq: never underdetermined
-        !> Relative tolerance check for Option B (same rationale as Option A)
-        noise_tol = max(zero_tol, rel_tol * maxval(abs(cv(rows(1:m)))) / lambda_r)
+        !> Noise check for Option B (same rationale as Option A, over all its rows)
+        noise_tol = max(zero_tol, (maxval(abs(f_newton)) + mb_eps_factor*epsilon(1d0)*maxval(c_scale(rows(1:m)))) / lambda_r)
         if (maxval(abs(this%contrib_rxn_amnt_eq(rows(1:m)))) / lambda_r < noise_tol) then !> Check if rhs is at noise level
-            Re = zero_tol !> Set all reaction amounts to zero
+            Re = zero_tol !> Within the Newton residual / roundoff: assign negligible placeholder value
             re_noise = .true.
         else
             !> Compute row weights: primary species get full weight,
@@ -379,9 +396,8 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
     !> is the zero_tol placeholder (no reaction amounts were computed). A violation stops the run.
     if (.not. re_noise) then
         associate(U => this%solid_chemistry%reactive_zone%speciation_alg%comp_mat)
-        c_scale = max(abs(cv), abs(cv_hat))
-        f_newton = matmul(U, this%contrib_rxn_amnt_eq(1:n_v))
-        !> (1) Newton convergence: component residual within abs_tol (+ roundoff of forming U*rho)
+        !> (1) Newton convergence: component residual within abs_tol (+ roundoff of forming U*rho);
+        !>     c_scale and f_newton were formed with rho_{e,v} above (also used by the noise checks)
         do k = 1, n_p
             f_tol = this%solid_chemistry%reactive_zone%CV_params%abs_tol + &
                 mb_eps_factor*epsilon(1d0)*dot_product(abs(U(k,:)), c_scale)
@@ -449,12 +465,12 @@ subroutine compute_Re(this,cv_hat,Delta_t,lambda_r,theta_r)
                 error stop 'compute_Re error: mass balance violated'
             end if
         end do
-        deallocate(U_copy, e_f, A, rhs, Re_f, r_pred, c_scale, f_newton)
+        deallocate(U_copy, e_f, A, rhs, Re_f, r_pred)
         end associate !> U
     end if
     end associate !> Se_nc
     if (allocated(weights)) deallocate(weights)
-    deallocate(Re, cv, rows) !> Deallocate local vectors
+    deallocate(Re, cv, rows, c_scale, f_newton) !> Deallocate local vectors
 contains
     !> min ||A x - b||_2 with LAPACK dgelsd (SVD; singular values below rcond_tol*max are zeroed).
     !> A (m x n, lda = m) is destroyed; the solution is returned in b(1:n). size(b) >= max(m, n):

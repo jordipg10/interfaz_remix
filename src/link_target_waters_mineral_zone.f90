@@ -10,7 +10,6 @@ subroutine link_waters_mineral_zone(this,i,wat_indices)
     
     integer(kind=4) :: j,k,l,n,min_ind
     logical :: flag
-    real(kind=8), parameter :: eps=1d-16
     
     allocate(wat_indices(0))
 

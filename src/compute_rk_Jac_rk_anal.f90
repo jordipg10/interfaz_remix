@@ -19,9 +19,12 @@
 !> When the kin_mineral_c%time_scaling flag is enabled, the mineral reaction rate (and its
 !> Jacobian) is multiplied by an additional time-dependent factor:
 !> \f[ r_{scaled} = r \cdot a_{aq} \cdot t^{-m} \f]
-!> where a_aq is the activity of the last aqueous species involved in the reaction, t is the
-!> current simulation time, and m is the exponential factor of the time scaling
-!> (kin_mineral_params_c%m). This models a power-law decay of reactivity with elapsed time.
+!> where a_aq is the activity of the last aqueous species of the reaction stoichiometry (slot
+!> num_aq_rk_stoich of indices_aq_phase), t is the time it takes a water particle to reach the
+!> position of the current target solid from the leftmost boundary (solid_chemistry%time, set by
+!> set_target_solids_time; NOT the simulation time), and m is the exponential factor of the time
+!> scaling (kin_mineral_params_c%m). This models the power-law decrease of the apparent reactivity
+!> with the travel time of the water.
 !>
 !> @par Mathematical Context:
 !> For each reaction k, computes:
@@ -199,7 +202,7 @@ subroutine compute_rk_Jac_rk_anal(this,rk_new,drk_dlogc)
         !     this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices
         ! print *, "DEBUG compute_rk_Jac_rk_anal:   react_surface(i) =", &
         !     this%solid_chemistry%react_surfaces(i)
-        ! print *, "DEBUG compute_rk_Jac_rk_anal:   temp =", this%solid_chemistry%temp
+        ! print *, "DEBUG compute_rk_Jac_rk_anal:   temp =", this%temp
         !num_rk=num_rk+1 !< Legacy: counter increment now done after loop
         !indices=this%solid_chemistry%reactive_zone%chem_syst%min_kin_reacts(&
         !    this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%indices_aq_phase
@@ -209,14 +212,16 @@ subroutine compute_rk_Jac_rk_anal(this,rk_new,drk_dlogc)
         saturation=this%compute_saturation_kin_min(this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))
         ! print *, "DEBUG compute_rk_Jac_rk_anal:   saturation (Omega) =", saturation
         !> Compute mineral reaction rate using TST-based rate law
-        !> Rate depends on: catalyzing ion activities, saturation state, reactive surface area, temperature
+        !> Rate depends on: catalyzing ion activities, saturation state, reactive surface area, temperature.
+        !> The temperature is that of the water (this%temp, the cell temperature that also sets its logK,
+        !> density and Debye-Hückel parameters), not the one stored in the solid chemistry
         call this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%compute_rk_mineral(&
             this%activities(this%indices_aq_species(this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),& !< Activities of catalyzing ions (e.g., H+ for acid dissolution)
             saturation,& !< Saturation state Ω = IAP/K_eq [-]
-            this%solid_chemistry%react_surfaces(i),& !< Reactive surface area [m²/kg H2O]
-            this%solid_chemistry%temp,& !< Temperature [K] for Arrhenius temperature dependence
+            this%solid_chemistry%react_surfaces(i),& !< Specific surface area [m²/L water]
+            this%temp,& !< Water temperature [K] for Arrhenius temperature dependence
             this%solid_chemistry%rxn_rate_kin(i)) !< Output: mineral reaction rate [mol/(L·s)]
         !> Capture the unscaled rate r before any time scaling: it is required to form the
         !> exact Jacobian of the scaling factor (the r·γ_L term in d(r·a_L·t^-m)/dc_L).
@@ -224,18 +229,19 @@ subroutine compute_rk_Jac_rk_anal(this,rk_new,drk_dlogc)
         !> Optional explicit time scaling of the mineral reaction rate (user-selectable
         !> via the time_scaling attribute of kin_mineral_c).
         !> Multiplies the rate by a_aq * t^(-m), where a_aq is the activity of the last
-        !> aqueous species in the reaction, t is the current time, and m is the exponential
-        !> factor of the time scaling (params%m).
+        !> aqueous species of the reaction stoichiometry (slot num_aq_rk_stoich of indices_aq_phase;
+        !> the catalysers outside the stoichiometry come after it), t is the time it takes a water
+        !> particle to reach the current target solid from the leftmost boundary (solid_chemistry%time),
+        !> and m is the exponential factor of the time scaling (params%m).
         if (this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%time_scaling) then
-            this%solid_chemistry%rxn_rate_kin(i)=this%solid_chemistry%rxn_rate_kin(i)*this%activities(this%indices_aq_species(&
-                this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
-                this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%indices_aq_phase(&
-                this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
-                this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%num_aq_rk)))*&
-                this%solid_chemistry%time**(&
-                -this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
-                this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%m) !< Update rate in chemistry object (temporary workaround - "chapuza")
+            associate (min_react_ts => this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
+                this%solid_chemistry%mineral_zone%ind_min_chem_syst(i)))
+                ind_aq_last=this%indices_aq_species(min_react_ts%indices_aq_phase(min_react_ts%num_aq_rk_stoich))
+                a_last=this%activities(ind_aq_last)
+                t_pow=this%solid_chemistry%time**(-min_react_ts%params%m)
+                this%solid_chemistry%rxn_rate_kin(i)=rk_unscaled*a_last*t_pow !< Update rate in chemistry object (temporary workaround - "chapuza")
+            end associate
         end if
         rk_new(num_rk+i)=this%solid_chemistry%rxn_rate_kin(i) !< Copy rate to output array (temporary workaround - "chapuza")
         !> Compute Jacobian ∂r/∂log₁₀c of the mineral reaction rate (log form, see compute_drk_dlogc_mineral):
@@ -252,30 +258,30 @@ subroutine compute_rk_Jac_rk_anal(this,rk_new,drk_dlogc)
             this%activities(this%indices_aq_species(this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%params%cat_indices)),& !< Activities of catalyzing ions (for rate law)
             saturation,& !< Saturation state Ω (precomputed above, unclamped)
-            this%solid_chemistry%react_surfaces(i),& !< Reactive surface area [m²/kg H2O]
-            this%solid_chemistry%temp,& !< Temperature [K]
-            drk_dc_loc) !< Output: Jacobian derivatives ∂r/∂log₁₀c [mol/(kg·s)]
+            this%solid_chemistry%react_surfaces(i),& !< Specific surface area [m²/L water]
+            this%temp,& !< Water temperature [K] (same as the rate above)
+            drk_dc_loc) !< Output: Jacobian derivatives ∂r/∂log₁₀c [mol/(L·s)]
         !> Optional explicit time scaling of the mineral reaction rate Jacobian (user-selectable
         !> via the time_scaling attribute of kin_mineral_c).
         !> The scaled rate is r_s = r · a_L · t^(-m), where a_L is the activity of the last aqueous
-        !> species L in the reaction, r is the unscaled rate and m=params%m. Differentiating exactly
+        !> species L of the reaction stoichiometry, r is the unscaled rate and m=params%m. Differentiating exactly
         !> with the product rule in log form (a_L = γ_L·c_L so ∂a_L/∂log₁₀c_L = ln10·a_L, and a_L depends
         !> only on c_L):
         !>   ∂r_s/∂log₁₀c_l = t^(-m) · a_L · ∂r/∂log₁₀c_l                          (l ≠ L)
         !>   ∂r_s/∂log₁₀c_L = t^(-m) · a_L · ( ∂r/∂log₁₀c_L + ln10 · r )             (l = L)
         !> The unscaled ∂r/∂log₁₀c_l are the values just returned by compute_drk_dlogc_mineral; the L-th
-        !> entry (column %dim) holds ∂r/∂log₁₀c_L.
+        !> entry (slot num_aq_rk_stoich: the stoichiometric species come first in indices_aq_phase, the catalysers
+        !> outside the stoichiometry after them) holds ∂r/∂log₁₀c_L.
         if (this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
             this%solid_chemistry%mineral_zone%ind_min_chem_syst(i))%time_scaling) then
             associate (min_react => this%solid_chemistry%mineral_zone%chem_syst%min_kin_reacts(&
                 this%solid_chemistry%mineral_zone%ind_min_chem_syst(i)))
-                !> Index of the last aqueous species L = indices_aq_phase(num_aq_rk)
-                ind_aq_last=this%indices_aq_species(min_react%indices_aq_phase(min_react%num_aq_rk))
+                !> Index of the last aqueous species of the stoichiometry L = indices_aq_phase(num_aq_rk_stoich)
+                ind_aq_last=this%indices_aq_species(min_react%indices_aq_phase(min_react%num_aq_rk_stoich))
                 a_last=this%activities(ind_aq_last)               !< a_L
                 t_pow=this%solid_chemistry%time**(-min_react%params%m) !< t^(-m)
-                !> L-th entry first (uses the still-unscaled ∂r/∂log₁₀c_L = drk_dc_loc(%dim)): ∂r/∂log₁₀c_L + ln10·r
-                drk_dc_loc(this%indices_rk%cols(num_rk+i)%dim)=&
-                    drk_dc_loc(this%indices_rk%cols(num_rk+i)%dim)+ln10*rk_unscaled
+                !> L-th entry first (uses the still-unscaled ∂r/∂log₁₀c_L = drk_dc_loc(num_aq_rk_stoich)): ∂r/∂log₁₀c_L + ln10·r
+                drk_dc_loc(min_react%num_aq_rk_stoich)=drk_dc_loc(min_react%num_aq_rk_stoich)+ln10*rk_unscaled
                 !> Common a_L·t^(-m) factor on every entry
                 drk_dc_loc=drk_dc_loc*a_last*t_pow
             end associate

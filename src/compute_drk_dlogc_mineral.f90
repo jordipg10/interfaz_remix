@@ -34,7 +34,8 @@
 !> -\nu_l \sum_{j=1}^{n_{par}} k_j \eta_j \theta_j P_j \Omega_e^{\theta_j} \left|\Omega_e^{\theta_j} - 1\right|^{\eta_j-1}
 !> + \zeta \sum_{j=1}^{n_{par}} k_j p_{jl} P_j \left|\Omega_e^{\theta_j} - 1\right|^{\eta_j} \right]
 !> \f]
-!> where \f$ \nu_l \f$ is the stoichiometric coefficient of species l and \f$ p_{jl} = 0 \f$ if l is not a catalyser.
+!> where \f$ \nu_l \f$ is the stoichiometric coefficient of species l (0 for a catalyser that is not a stoichiometric
+!> species, e.g. CO2(aq) for calcite: it only enters through the catalyser term) and \f$ p_{jl} = 0 \f$ if l is not a catalyser.
 !> The saturation term carries no \f$ \zeta \f$ because \f$ \frac{d}{d\Omega}\left[\zeta|\Omega^\theta-1|^\eta\right]
 !> = \eta\theta\Omega^{\theta-1}|\Omega^\theta-1|^{\eta-1} \f$ (\f$ \zeta^2 = 1 \f$); the catalyser term does.
 !> When the saturation index is clamped (\f$ \Omega > \Omega_{max} \f$) the rate no longer depends on Ω, so the
@@ -43,7 +44,8 @@
 !> (\partial r_k/\partial \log_{10} c_l)/(\ln 10\, c_l) \f$.
 !>
 !> \param[in] this Mineral kinetic reaction object containing reaction parameters, stoichiometry, and equilibrium constant
-!> \param[in] conc_sp Concentrations of aqueous species participating in the reaction, ordered as indices_aq_phase [C]
+!> \param[in] conc_sp Concentrations of the rate-controlling aqueous species of the reaction, ordered as indices_aq_phase
+!>            (the stoichiometric species first, then the catalysers outside the stoichiometry; see set_indices_aq_phase_min) [C]
 !> \param[in] log_act_coeffs_sp Logarithm (base 10) of activity coefficients for aqueous species (gradient assumes gamma constant; used by the debug trace) [-]
 !> \param[in] act_cat Activities of catalyser species (H⁺, OH⁻, etc.) [-]
 !> \param[in] saturation Saturation index: Ω = Q/K (ion activity product over equilibrium constant), unclamped [-]
@@ -63,7 +65,7 @@ subroutine compute_drk_dlogc_mineral(this,conc_sp,log_act_coeffs_sp,act_cat,satu
     use iso_fortran_env, only: output_unit !> Standard output: fallback of the [DRK-DBG] trace when its file is not open
     implicit none !> Enforce explicit variable declarations
     class(kin_mineral_c), intent(in) :: this !> Mineral kinetic reaction object containing reaction parameters, stoichiometry, and equilibrium constant [-]
-    real(kind=8), intent(in) :: conc_sp(:) !> Concentrations of aqueous species participating in the reaction, ordered as indices_aq_phase [C]
+    real(kind=8), intent(in) :: conc_sp(:) !> Concentrations of the rate-controlling aqueous species of the reaction, ordered as indices_aq_phase [C]
     real(kind=8), intent(in) :: log_act_coeffs_sp(:) !> Logarithm (base 10) of activity coefficients for aqueous species: log₁₀(γ) (gradient assumes γ constant; used by the debug trace) [-]
     real(kind=8), intent(in) :: act_cat(:) !> Activities of catalyser species (e.g., H⁺, OH⁻) that accelerate/inhibit reaction [-]
     real(kind=8), intent(in) :: saturation !> Saturation index: Ω = Q/K_eq (ratio of ion activity product to equilibrium constant), unclamped [-]
@@ -71,13 +73,13 @@ subroutine compute_drk_dlogc_mineral(this,conc_sp,log_act_coeffs_sp,act_cat,satu
     real(kind=8), intent(in) :: temp !> Temperature (controls Arrhenius factor) [K]
     real(kind=8), intent(out) :: drk_dlogc(:) !> Gradient of reaction rate with respect to log10 species concentrations: ∂rₖ/∂log₁₀c (must be already allocated) [mol/(kg·T)]
     
-    integer(kind=4) :: n_sp !> Number of aqueous species participating in the reaction [-]
+    integer(kind=4) :: n_sp !> Number of rate-controlling aqueous species of the reaction (= num_aq_rk) [-]
     integer(kind=4) :: i !> Loop counter for catalyser species [-]
     integer(kind=4) :: l !> Loop counter for species with respect to which gradient is computed (current species) [-]
     integer(kind=4) :: j !> Loop counter for parallel reaction mechanisms [-]
     integer(kind=4) :: zeta !> Direction factor of compute_rk_mineral: -1 dissolution, +1 precipitation, 0 at Ω=1 [-]
     integer(kind=4), allocatable :: loc_cat(:) !> Position of each catalyser within conc_sp/drk_dlogc [-]
-    real(kind=8), allocatable :: nu(:) !> Stoichiometric coefficient ν_l of each aqueous species of the reaction [-]
+    real(kind=8), allocatable :: nu(:) !> Stoichiometric coefficient ν_l of each rate-controlling aqueous species (0 for the catalysers outside the stoichiometry) [-]
     real(kind=8) :: omega !> Saturation index actually used by the rate law: min(Ω, Ω_max) [-]
     logical :: clamped !> Ω > Ω_max: the rate is frozen at its Ω_max value, no dependence on Ω left
     real(kind=8) :: prod !> Product of catalyser activities: Pⱼ = ∏ᵢ aᵢ^pⱼᵢ [-]
@@ -100,15 +102,18 @@ subroutine compute_drk_dlogc_mineral(this,conc_sp,log_act_coeffs_sp,act_cat,satu
     
     iu=output_unit
     if (dbg_kin_mineral_unit/=-1) iu=dbg_kin_mineral_unit
-    n_sp=size(conc_sp) !> Number of aqueous species of the reaction (= num_aq_rk)
+    n_sp=size(conc_sp) !> Number of rate-controlling aqueous species of the reaction (= num_aq_rk)
     allocate(grad_prod(this%params%num_cat),sum2(this%params%num_cat),term2(this%params%num_cat),loc_cat(this%params%num_cat),&
         nu(n_sp))
-    nu=this%stoichiometry(this%indices_react_species(1:n_sp))
+    !> Slots 1:num_aq_rk_stoich hold the stoichiometric species; the catalysers outside the stoichiometry follow with ν = 0
+    nu=0d0
+    nu(1:this%num_aq_rk_stoich)=this%stoichiometry(this%indices_react_species(1:this%num_aq_rk_stoich))
     drk_dlogc=0d0
     sum1=0d0
     sum2=0d0
     !> cat_indices and indices_aq_phase are both aq_phase indices, so the catalyser slot in conc_sp/drk_dlogc
-    !> is found by matching them (the caller's water-state indices are NOT valid here)
+    !> is found by matching them (the caller's water-state indices are NOT valid here). Every catalyser has one:
+    !> set_indices_aq_phase_min appends those that are not stoichiometric species.
     do i=1,this%params%num_cat
         loc_cat(i)=0
         do l=1,n_sp
@@ -119,7 +124,8 @@ subroutine compute_drk_dlogc_mineral(this,conc_sp,log_act_coeffs_sp,act_cat,satu
         end do
         if (loc_cat(i)==0) then
             write(0,*) 'compute_drk_dlogc_mineral: catalyser ', i, ' of reaction ', trim(this%name), &
-                ' is not an aqueous species of the reaction; its derivative has no slot in drk_dlogc'
+                ' is not among its rate-controlling aqueous species (indices_aq_phase); its derivative has no slot in', &
+                ' drk_dlogc. Check set_indices_aq_phase_min, which must register every catalyser of params%cat_indices.'
             error stop
         end if
     end do
@@ -153,10 +159,11 @@ subroutine compute_drk_dlogc_mineral(this,conc_sp,log_act_coeffs_sp,act_cat,satu
         write(iu,'(A)') '[DRK-DBG] ======================================================================'
         write(iu,'(A,A,A,I0,A,I0)') '[DRK-DBG] compute_drk_dlogc_mineral: reaction ', trim(this%name), ', time step ', &
             dbg_kin_mineral_step, ', traced call ', ncall_dbg
-        write(iu,'(A,I0,A,I0,A,I0)') '[DRK-DBG]   n_sp = ', n_sp, ', num_par_reacts = ', this%params%num_par_reacts, &
-            ', num_cat = ', this%params%num_cat
-        write(iu,'(A,*(1X,I0))') '[DRK-DBG]   indices_aq_phase (aq. species of the reaction)   =', this%indices_aq_phase(1:n_sp)
-        write(iu,'(A,*(1X,I0))') '[DRK-DBG]   indices_react_species                          =', this%indices_react_species(1:n_sp)
+        write(iu,'(A,I0,A,I0,A,I0,A,I0)') '[DRK-DBG]   n_sp = ', n_sp, ' (of which stoichiometric: ', this%num_aq_rk_stoich, &
+            '), num_par_reacts = ', this%params%num_par_reacts, ', num_cat = ', this%params%num_cat
+        write(iu,'(A,*(1X,I0))') '[DRK-DBG]   indices_aq_phase (rate-controlling aq. species) =', this%indices_aq_phase(1:n_sp)
+        write(iu,'(A,*(1X,I0))') '[DRK-DBG]   indices_react_species (0: catalyser, not in stoich.) =', &
+            this%indices_react_species(1:n_sp)
         write(iu,'(A,*(1X,ES14.6))') '[DRK-DBG]   nu_l (stoichiometry of the aq. species)        =', nu
         write(iu,'(A,*(1X,I0))') '[DRK-DBG]   cat_indices (aq_phase index of each catalyser)  =', this%params%cat_indices
         write(iu,'(A,*(1X,I0))') '[DRK-DBG]   loc_cat (slot of each catalyser in conc_sp/drk_dlogc) =', loc_cat
