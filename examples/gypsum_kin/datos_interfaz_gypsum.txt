@@ -16,7 +16,7 @@
 #
 #   (b) Different folder, absolute path:
 #         cd C:\...\interfaz_remix\bin
-#         interfaz_remix.exe < C:\Users\jordi\source\repos\jordipg10\interfaz_remix\examples\gypsum_kin\datos_interfaz_gypsum.txt
+#         interfaz_remix.exe < C:\Users\user2319\source\repos\jordipg10\interfaz_remix\examples\gypsum_kin\datos_interfaz_gypsum.txt
 #
 #   (c) Different folder, relative path (here input is in ..\runs\gypsum_kin):
 #         cd C:\...\interfaz_remix\bin
@@ -48,11 +48,11 @@
 
 # ---- 1 ----
 # "Database path: "
-'C:\Users\jordi\source\repos\jordipg10\interfaz_remix\DB\'
+'C:\Users\user2319\source\repos\jordipg10\interfaz_remix\DB\'
 
 # ---- 2 ----
 # "Problem path: "
-'C:\Users\jordi\source\repos\jordipg10\interfaz_remix\examples\gypsum_kin\'
+'C:\Users\user2319\source\repos\jordipg10\interfaz_remix\examples\gypsum_kin\'
 
 # ---- 3 ----
 # "Root of the input and output files: "
@@ -63,35 +63,43 @@ gypsum
 30
 
 # ---- 5 ----
+# "Do you want to only compute the aqueous component concentrations of the
+#  initial and external water types (0) or perform a whole reactive mixing
+#  iteration (1)?"
+# If 0, the program stops after step 7 (once the water-types file is written)
+# and the remaining answers are ignored.
+1
+
+# ---- 6 ----
 # "Has the file with the aqueous component concentrations of the initial
 #  and external water types already been generated? (1: yes, 0: no)"
 0
 
-# ---- 6 ----
-# If answer to 5 was 0:
+# ---- 7 ----
+# If answer to 6 was 0:
 #   "Name of the file where you want me to write the aqueous component
 #    concentrations of the initial and external water types?"
-# If answer to 5 was 1:
+# If answer to 6 was 1:
 #   "Name of the already-generated file with the water-type concentrations:"
 gypsum_u_init.out
 
-# ---- 7 ----
+# ---- 8 ----
 # "Name of the file where you want me to write the concentrations
 #  after the reactive mixing?"
 gypsum_u_new.out
 
-# ---- 8 ----
+# ---- 9 ----
 # "Name of the file containing the aqueous component concentrations
 #  after solving one iteration of conservative transport?
 #  IMPORTANT: The file must be located in the problem path."
 gypsum_u_tilde.dat
 
-# ---- 9 ----
-# "Does the file in step 8 have rows as targets and columns
+# ---- 10 ----
+# "Does the file in step 9 have rows as targets and columns
 #  as components? (1: yes, 0: no)"
 0
 
-# ---- 10 ----
+# ---- 11 ----
 # "Time step?"
 1d0
 

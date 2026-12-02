@@ -29,6 +29,7 @@
 !>   Line 5: is_2D     - .true. for 2D problems, .false. for 1D problems
 !>   Line 6: option_lambdas - mixing ratios option (0=compute from transport matrices, 1=read from file)
 !>   Line 7: option_tpt    - transport method (0=Eulerian, 1=Lagrangian)
+!>   Line 8: option_run    - run mode (0=full simulation, 1=only compute the initial and boundary water types concentrations, written in root_u_init.out)
 !>
 !> Output files generated:
 !> - Concentration profiles: root_conc_*.dat
@@ -80,12 +81,15 @@ program main                                                          !< Main pr
 !> @{
     integer(kind=4) :: option_tpt                                                !< Transport method flag: 0=Eulerian (fixed grid), 1=Lagrangian (particle tracking) [-]
     integer(kind=4) :: option_lambdas                                            !< Mixing ratios option: 0=compute lambdas from transport matrices, 1=read precomputed lambdas from file [-]
+    integer(kind=4) :: option_run                                                !< Run mode: 0=full simulation, 1=only compute the initial and boundary water types concentrations (written in root_u_init.out) [-]
     integer(kind=4) :: mesh_type                                                !< Spatial mesh type (meaning depends on is_2D). 1D: 1=uniform Cartesian, 2=non-uniform, 3=radial. 2D: 1=uniform Cartesian (only uniform implemented) [-]
     integer(kind=4) :: int_method_chem                                          !< Time integration method for chemistry: 1=Euler explicit (EE), 2=Euler implicit (EI) [-]
     logical :: is_2D                                                            !< Flag for 2D problems: .true. if problem is 2D (Paulina cases), .false. for 1D problems [-]
     logical :: stat_flag                                                        !< Stationary flow flag: .true. if velocity field is constant in time, .false. for transient flow [-]
     logical :: apply_time_scaling                                               !< Flag read from *_comp_opts.dat: .true. to apply explicit time scaling to kinetic mineral reaction rates, .false. to disable [-]
     integer(kind=4) :: i_min                                                    !< Loop counter over kinetic mineral reactions for time-scaling configuration [-]
+    real(kind=8) :: cpu_run_t0                                                  !< CPU time at the start of the simulation [s]
+    real(kind=8) :: cpu_run_t1                                                  !< CPU time at the end of the simulation [s]
 !> @}
 
 !> @name File Path Variables
@@ -116,6 +120,7 @@ program main                                                          !< Main pr
 !> @section config_section Configuration Section
 !> @brief Read the configuration (dir_DB, dir_pb, root, mesh_type, is_2D) from an input file
 !> @{
+    call cpu_time(cpu_run_t0)                                                  !< Start the total CPU timer of the simulation (first executable statement: includes input reading, initialisation, solver and output) [s]
     open(newunit=unit_scratch, status='scratch', form='unformatted', access='stream') !< Dummy unformatted transfer: disables libgfortran's per-transfer locale switching (see C runtime locale above) [-]
     write(unit_scratch) 0_4                                                    !< (the transfer itself; the value is irrelevant) [-]
     close(unit_scratch)                                                        !< Remove the scratch file [-]
@@ -143,7 +148,11 @@ program main                                                          !< Main pr
     read(unit_input,*) is_2D                                                   !< Read 2D problem flag (.true.=2D, .false.=1D) [logical]
     read(unit_input,*) option_lambdas                                          !< Read mixing ratios option (0=compute from transport matrices, 1=read from file) [-]
     read(unit_input,*) option_tpt                                              !< Read transport method flag (0=Eulerian, 1=Lagrangian) [-]
+    read(unit_input,*) option_run                                              !< Read run mode (0=full simulation, 1=only initial and boundary water types concentrations in root_u_init.out) [-]
     close(unit_input)                                                          !< Close the configuration input file [-]
+    if (option_run.ne.0 .and. option_run.ne.1) then                            !< Invalid run mode: neither 0 (full simulation) nor 1 (only u_init.out)
+        error stop "option_run must be 0 (full simulation) or 1 (only initial and boundary water types concentrations)" !< Terminate program with error if run mode is unrecognised [-]
+    end if                                                                     !< End of run mode check
     dir_DB_trim = trim(dir_DB)                                                !< Remove trailing whitespace from database path using Fortran intrinsic trim() for exact string matching in file open() calls [string]
 !> @}
     dir_pb_trim=trim(dir_pb)                                                  !< Remove trailing whitespace from problem directory path using Fortran intrinsic trim() for string operations [string]
@@ -254,6 +263,10 @@ program main                                                          !< Main pr
         end if                                                                 !< End of Lagrangian-specific upstream/downstream index computation for 2D
     end select                                                                 !< End of dimension-specific chemistry initialisation block
     call my_RT%chemistry%write_u_init(dir_pb_trim,root_trim//'_u_init.out')    !< Write initial aqueous components and species (grouped by reactive zone) to root_u_init.out [-]
+    if (option_run.eq.1) then                                                  !< Run mode 1: only the initial and boundary water types concentrations were requested
+        write(*,*) 'Initial and boundary water types concentrations written in '//root_trim//'_u_init.out (option_run = 1: reactive transport not solved)' !< Inform the user that the run ends here on purpose [-]
+        stop, quiet=.true.                                                     !< Normal termination: skip the reactive transport solver and the results output (quiet: a STOP statement otherwise prints the signalling floating-point exceptions, e.g. IEEE_DENORMAL, which 'end program' does not) [-]
+    end if                                                                     !< End of run mode check
     !> Finalize output time steps before dispatch: last element = Num_time (expand empty request) [-]
     select type (rt => my_RT)
     type is (RT_1D_transient_c)
@@ -306,5 +319,7 @@ program main                                                          !< Main pr
 !> @section output_results Output Results Section
 !> @brief Write simulation results to output files and generate visualisation scripts
     call my_RT%write_RT(dir_pb_trim,root_trim)                                 !< Write reactive transport results: concentration profiles, mineral volumes, and Python plotting scripts to problem directory [-]
+    call cpu_time(cpu_run_t1)                                                  !< Stop the total CPU timer of the simulation (after all output has been written) [s]
+    write(*,'(A,F12.3,A)') ' Total CPU time of the simulation: ', cpu_run_t1-cpu_run_t0, ' s' !< Print the total CPU time of the whole simulation (configuration, transport and chemistry initialisation, solver and output) [s]
     write(*,*) 'End of the simulation'                                         !< Print termination message to standard output confirming successful completion of the simulation [-]
 end program                                                                    !< End of main program (my_RT and my_tpt are pointers so no automatic deallocation occurs)

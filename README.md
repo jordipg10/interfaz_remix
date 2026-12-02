@@ -60,7 +60,7 @@ You can also launch it from VS Code with the `run` task defined in
 The VS Code tasks currently hard-code the path
 
 ```
-C:\Users\jordi\OneDrive\Documentos\fortran\mingw64\bin\gfortran.exe
+C:\Users\user2319\OneDrive\Documentos\fortran\mingw64\bin\gfortran.exe
 ```
 
 If your gfortran lives somewhere else (for example `C:\TDM-GCC-64\bin\` or
@@ -133,18 +133,22 @@ reactive-mixing iteration. The prompts (in order) are:
 3. Problem path: directory containing the problem-specific input files.
 4. Root of the input and output files (filename prefix used by the driver).
 5. Number of targets in the mesh.
-6. Whether the file with the aqueous component concentrations of the initial
+6. Whether to only compute the concentrations of the initial and external
+   water types (`0`) or to perform a whole reactive-mixing iteration (`1`).
+   If `0`, the program writes the water-types file of step 7 and stops; the
+   remaining prompts are skipped.
+7. Whether the file with the aqueous component concentrations of the initial
    and external water types has already been generated (`1`: yes, `0`: no).
    - If `0`, provide the name of the file to **write** those concentrations to.
    - If `1`, provide the name of the **existing** file to read them from.
-7. Name of the file where post-mixing concentrations should be written.
-8. Name of the file (inside the problem directory) that contains the aqueous
+8. Name of the file where post-mixing concentrations should be written.
+9. Name of the file (inside the problem directory) that contains the aqueous
    component concentrations — either `u_tilde` (after one conservative-transport
    step) or, if you let the program do the mixing, the concentrations **prior to
    mixing**. Its components must follow the component definitions (and species
-   order) written in the water-types file of step 6: regenerate it whenever the
+   order) written in the water-types file of step 7: regenerate it whenever the
    chemical system changes.
-9. Whether the concentrations in that file are **prior to mixing** (`1`) or
+10. Whether the concentrations in that file are **prior to mixing** (`1`) or
    already **after conservative transport** (`0`).
    - If `1`, provide the name of the **mixing-ratios** file (inside the problem
      directory), stored in row-major order with rows = target waters and
@@ -155,7 +159,7 @@ reactive-mixing iteration. The prompts (in order) are:
      layout question of the next step is skipped.
    - If `0`, you are asked the layout of the file: `1` if rows are targets and
      columns are components, `0` if rows are components and columns are targets.
-10. Time step (`Δt > 0`).
+11. Time step (`Δt > 0`).
 
 The program then runs one reactive-mixing iteration and exits. To drive
 multiple time steps, invoke `interfaz_remix.exe` once per step from the
@@ -166,7 +170,7 @@ Blank lines and full-line comments starting with `!` or `#` are ignored, so
 the input file can be annotated.
 
 The program automatically picks the right reactive-mixing interface based on
-the chemical system, and on the orientation flag of step 9 when applicable:
+the chemical system, and on the orientation flag of step 10 when applicable:
 
 - `interfaz_esp_arch` — no equilibrium reactions (kinetic only).
 - `interfaz_comps_arch_eq` / `interfaz_comps_arch_eq_T` — equilibrium

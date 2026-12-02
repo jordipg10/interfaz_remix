@@ -30,6 +30,7 @@ program main_interfaz
     integer(kind=4) :: num_tar !>< Number of targets in the mesh.
     integer(kind=4) :: flag_transpose !>< Whether the input file has rows=targets & columns=components (1) or rows=components & columns=targets (0).
     integer(kind=4) :: flag_wat_types !>< Whether file_u_wat_types has already been generated (1) or must be generated now (0).
+    integer(kind=4) :: flag_react_mix !>< Whether to perform a whole reactive mixing iteration (1) or only compute the water types (0).
     real(kind=8) :: Delta_t !>< Time step value (single reactive-mixing iteration).
     character(len=100) :: path_DB,path_pb,root_files,file_u_tilde,file_u_new,file_u_wat_types !>< Raw fixed-length path and file name inputs.
     character(len=:), allocatable :: path_DB_trimmed, path_pb_trimmed, root_files_trimmed, file_u_tilde_trimmed, file_u_new_trimmed,&
@@ -106,6 +107,17 @@ program main_interfaz
     !> Load the chemical system, water types and reactive zones from disk.
     !> num_tar is passed so that the target waters file can be validated against the mesh size.
     call read_chemistry_interface(my_chem,root_files_trimmed,path_pb_trimmed,path_DB_trimmed,num_tar)
+    !> Ask whether to stop after the water types (0) or to go on with a whole reactive mixing iteration (1).
+    write(*,*) "Do you want to only compute the aqueous component concentrations of the initial and external &
+        &water types (0) or perform a whole reactive mixing iteration (1)?"
+    call read_clean_line(buf, ios)
+    if (ios == 0) read(buf, *, iostat=ios) flag_react_mix
+    if (ios /= 0) then
+        write(*,*) 'Error/EOF reading flag_react_mix. Run in an interactive terminal or redirect from fort.5'; call &
+            safe_stop(1)
+    else if (flag_react_mix /= 0 .and. flag_react_mix /= 1) then
+        error stop "Invalid option. It must be 0 (only water types) or 1 (whole reactive mixing iteration)."
+    end if
     !> Ask whether the water-types concentration file has already been generated
     !> in a previous run. If yes (1) we just read its name to display it; if no
     !> (0) we generate it now via write_u_init.
@@ -142,13 +154,18 @@ program main_interfaz
     num_aq_comps=get_num_aq_comps_tar_wat(my_chem)
     !> Echo the number of aqueous components for diagnostics.
     !print *, "Number of aqueous components: ", num_aq_comps
-    !> Generate the water-types concentration file only when requested.
-    if (flag_wat_types == 0) then
+    !> Generate the water-types concentration file when requested, and always when only the water types are wanted.
+    if (flag_wat_types == 0 .or. flag_react_mix == 0) then
         !> we write concentrations of target waters (domain and external)
         call my_chem%write_u_init(path_pb_trimmed,file_u_wat_types_trimmed)
         write(*,*) 'File ' // trim(file_u_wat_types_trimmed) // ' generated successfully.'
     else
         write(*,*) 'Using the existing file ' // trim(file_u_wat_types_trimmed) // '.'
+    end if
+    !> Only the water types were requested: stop here.
+    if (flag_react_mix == 0) then
+        write(*,*) "The program has finished."
+        call safe_stop(0)
     end if
     !> write file name for u_tilde and u_new
     !> Prompt for the output file name for post-reactive-mixing concentrations.
