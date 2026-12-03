@@ -1,10 +1,10 @@
 'TITLE OF THE PROBLEM: Calcite in equilibrium'
 '-------------------------------------------------------------------------------------------------------------'
-'INITIAL AND BOUNDARY WATER TYPES'
+'INITIAL AND EXTERNAL WATER TYPES'
 0								! activity coefficients model
 2								! number of water types
 1     25.0							! index water type, temperature (C)
-'boundary'							! name of water type
+'inflow'							! name of water type
 '       icon        guess         ctot          constrain'
 'h2o(p)'	3	1d0	   1d0		   ''
 'ca+2'      1         	1d-9          1d-9                        ''

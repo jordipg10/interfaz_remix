@@ -8,8 +8,9 @@
 !> the conservative mixing internally, and only then solves the reactive mixing.
 !> The kinetic reactions are integrated fully implicitly (theta_r=1 backward Euler) with a lumped
 !> kinetic mixing ratio. The initial state read by the interface has zero kinetic rates, so there
-!> is no previous-step (1-theta_r) term. A target water whose implicit Newton solve does not
-!> converge falls back to explicit Euler, which carries no kinetic reaction.
+!> is no previous-step (1-theta_r) term. If the implicit Newton solve of a target water does not
+!> converge the program stops with an error: there is no explicit fallback, because with zero
+!> previous-step rates it would skip the kinetic reactions of that target water.
 !> Input files (both located in "path"):
 !>   - file_in : aqueous component concentrations PRIOR to mixing.
 !>               Rows: components, columns: waters (one column per mixing water).
@@ -51,14 +52,12 @@ subroutine interfaz_comps_arch_eq_kin_mix(this,path,num_aq_comps,file_in,file_mi
     real(kind=8), allocatable :: conc_prior(:,:) !> aqueous component concentrations PRIOR to mixing [num_aq_comps, num_mix_wat]
     real(kind=8), allocatable :: mix_ratios(:,:) !> mixing ratios [num_target_waters, num_mix_wat]; mix_ratios(j,k)=ratio of water k into target j
     real(kind=8), allocatable :: u_tilde(:,:) !> concentration components after conservative mixing
-    real(kind=8), allocatable :: u_react(:) !> chemical reaction contribution to component concentrations
     real(kind=8), allocatable :: u_new(:,:) !> concentration components after solving reactive mixing
     real(kind=8), allocatable :: conc_nc(:,:) !> concentrations of variable activity species after solving reactive mixing
     real(kind=8), allocatable :: rk_out(:,:) !> kinetic reaction rates per target water [n_kin_tot, num_target_waters]
     character(len=256), allocatable :: react_names(:) !> names of kinetic reactions, in the same row order as rk_out
 !> Pre-process
     allocate(u_tilde(num_aq_comps,this%num_target_waters),u_new(num_aq_comps,this%num_target_waters))
-    allocate(u_react(num_aq_comps))
     !> Determine reaction counts from the first target water (assumed uniform across targets).
     associate(tw0 => this%waters(this%tar_wat_indices(1)))
         n_aq_kin = tw0%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts + &
@@ -169,8 +168,6 @@ subroutine interfaz_comps_arch_eq_kin_mix(this,path,num_aq_comps,file_in,file_mi
             block
                 real(kind=8), allocatable :: c_hat(:) !> mixed variable-activity species (speciation of u_tilde)
                 logical :: CV_impl                    !> implicit-solve convergence flag
-                integer(kind=4) :: ic, nz_idx, nz_cnt !> species-equivalent-component clamp helpers (explicit fallback)
-                real(kind=8)    :: cval               !> comp_mat_aq coefficient (explicit fallback)
                 allocate(c_hat(n_nc))
                 call tw%compute_c_nc_from_u_Newton_ideal(tw%get_c1(),u_tilde(:,j),c_hat,niter,CV_flag)
                 if (.not.CV_flag) then
@@ -187,38 +184,13 @@ subroutine interfaz_comps_arch_eq_kin_mix(this,path,num_aq_comps,file_in,file_mi
                 !> vanishes for theta_r=1, so u_hat = u_tilde.
                 call tw%Newton_EI_eq_kin_anal_ideal_opt2(u_tilde(:,j),1d0,Delta_t,theta_r,conc_nc(:,j),niter,CV_impl)
                 if (.not.CV_impl) then
-                    !> Explicit-Euler fallback for this cell so the run completes. The previous-step
-                    !> rates of the initial state are zero, so it carries no kinetic reaction.
-                    print *, "WARNING: target water ", tw_idx, ": implicit eq+kin solve did not converge. ", &
-                        "Explicit fallback with zero previous-step rates (no kinetic reaction in this step)"
-                    call tw%compute_react_term_EE_eq_kin(Delta_t,1.0d0,u_react)
-                    u_new(:,j)=u_tilde(:,j)+u_react
-                    !> Components are linear combinations of species and may legitimately
-                    !> be negative. However, a component whose row in comp_mat_aq is a
-                    !> single +1 entry IS a species concentration and must stay
-                    !> non-negative. Clamp only those (explicit-Euler overshoot guard).
-                    do ic=1,num_aq_comps
-                        nz_cnt=0; nz_idx=0
-                        do k=1,size(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq,2)
-                            cval=tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq(ic,k)
-                            if (cval/=0d0) then
-                                nz_cnt=nz_cnt+1
-                                nz_idx=k
-                                if (nz_cnt>1) exit
-                            end if
-                        end do
-                        if (nz_cnt==1 .and. &
-                            tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq(ic,nz_idx)==1d0) then
-                            if (u_new(ic,j)<0d0) u_new(ic,j)=0d0
-                        end if
-                    end do
-                    call tw%compute_c_nc_from_u_Newton_ideal(c_hat(1:n_p),u_new(:,j),conc_nc(:,j),niter,CV_flag)
-                    if (.not.CV_flag) then
-                        print *, "Target water index: ", tw_idx
-                        print *, "No convergence in the explicit-fallback speciation after reactive mixing"
-                        error stop
-                    end if
-                    call tw%set_act_aq_species() !> activities of the fallback state, read by the rates of step 2
+                    !> No explicit-Euler fallback: with the zero previous-step rates of the initial state it
+                    !> would reduce to speciating u_tilde, i.e. skip the kinetic reactions of this target water.
+                    print *, "Target water index: ", tw_idx
+                    print *, "No convergence in the implicit equilibrium+kinetic solve of the reactive mixing iteration"
+                    print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
+                    print *, "Try reducing the time step or relaxing the convergence criteria."
+                    error stop
                 end if
             end block
             !> Make u_new consistent with the speciated state: recompute it from
@@ -277,7 +249,7 @@ subroutine interfaz_comps_arch_eq_kin_mix(this,path,num_aq_comps,file_in,file_mi
         end do
     end if
     close(2)
-    deallocate(conc_prior,mix_ratios,u_tilde,u_react,u_new,conc_nc,rk_out,react_names)
+    deallocate(conc_prior,mix_ratios,u_tilde,u_new,conc_nc,rk_out,react_names)
 contains
     !> Read one full record of arbitrary length from "unit" into an allocatable
     !> string, accumulating fixed-size chunks via non-advancing reads. On normal

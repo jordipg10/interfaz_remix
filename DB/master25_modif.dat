@@ -143,8 +143,8 @@
 'methanol(aq)' 3  -1.50 'o2(g)'   1.00 'h+'   1.00 'hco3-' 113.5572  3.0  0.0
 'mn+3' 3   0.25 'o2(g)'   1.00 'h+'   1.00 'mn+2'   4.8057  5.0  3.0
 'mno4-2' 3  -4.00 'h+'   1.00 'mn+2'   1.00 'o2(g)'  35.3129  4.0 -2.0
-'moti(aq)' 3 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o' -3.531478917 0.0 0.0 ! Paulina
-'moti2(aq)' 4 1.0 'moti(aq)' 1.0 'ti-2' -1.0 'h2o' -1.0 'oh-(p)' -2.875061263 0.0 0.0 ! Paulina
+'moti(aq)' 3 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o(p)' -3.531478917 0.0 0.0 ! Paulina
+'moti2(aq)' 4 1.0 'moti(aq)' 1.0 'ti-2' -1.0 'h2o(p)' -1.0 'oh-(p)' -2.875061263 0.0 0.0 ! Paulina
 'n2(aq)' 3  -2.50 'o2(g)'   2.00 'h+'   2.00 'no3-'   0.4935  3.0  0.0
 'n3-' 3  -4.00 'o2(g)'   2.00 'h+'   3.00 'no3-'  77.7391  4.0 -1.0
 !'nh4+' 3  -2.00 'o2(g)'   1.00 'no3-'   2.00 'h+'  47.0625  3.0  1.0
@@ -227,7 +227,7 @@
 '2-pentanone(aq)' 2  -1.00 'o2(g)'   5.00 'acetone(aq)'  65.4795  0.0  0.0
 'a-aminobutyric(aq)' 4  -1.00 'h+'  -1.00 'no3-'   0.50 'o2(g)'   2.00 'glycine(aq)'  46.6258  3.0  0.0
 'acetate' 2  -1.00 'h+'   1.00 'acetic~acid(aq)(p)'   4.7572  4.0 -1.0
-'acetic acid' 2 1.00 'h+' 'acetate(p)' 1.00 4.7572 1.0 0.0
+'acetic_acid(aq)' 2   1.00 'h+'   1.00 'acetate(p)'  -4.7572  1.0  0.0
 'ag(co3)2-3' 2   1.00 'ag+'   2.00 'co3-2'  -2.1514  4.0 -3.0
 'agcl(aq)' 2   1.00 'ag+'   1.00 'cl-'  -3.2971  0.0  0.0
 'agcl2-' 2   1.00 'ag+'   2.00 'cl-'  -5.2989  4.0 -1.0
@@ -311,7 +311,7 @@
 'ca(h3sio4)2(aq)' 3  -2.00 'h+'   1.00 'ca+2'   2.00 'sio2(aq)'  15.0532  3.0  0.0
 'ca(o-phth)(aq)' 2   1.00 '(o-phth)-2'   1.00 'ca+2'  -2.4200  3.0  0.0
 'cab(oh)4+' 3  -1.00 'h+'   1.00 'b(oh)3(aq)'   1.00 'ca+2'   7.4222  4.0  1.0
-'cach3coo+' 3  -1.00 'h+'   1.00 'acetic~acid(aq)'   1.00 'ca+2'   3.5772  4.0  1.0
+'cach3coo+' 3  -1.00 'h+'   1.00 'acetic_acid(aq)'   1.00 'ca+2'   3.5772  4.0  1.0
 'cacl+' 2   1.00 'ca+2'   1.00 'cl-'   0.6956  4.0  1.0
 'cacl2(aq)' 2   1.00 'ca+2'   2.00 'cl-'   0.6436  0.0  0.0
 'caco3(aq)' 3  -1.00 'h+'   1.00 'ca+2'   1.00 'hco3-'   7.0017  0.0  0.0
@@ -1423,10 +1423,12 @@
 'mordenite-dehy'   0.000 5  -3.76 'h+'   0.29 'ca+2'   0.36 'na+'   0.94 'al+3'   5.06 'sio2(aq)'   9.1284
 'morenosite' 144.170 2   1.00 'ni+2'   1.00 'so4-2'  -2.0140
 'mose2'  36.420 4  -4.50 'o2(g)'   1.00 'moo4-2'   2.00 'seo4-2'   6.00 'h+' 143.4071
-'moti(min)' 0d0 4 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o' -1.0 'moti(p)' -3.531478917 ! chapuza (fake mineral)
-'moti(min)(eq)' 0d0 4 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o' -1.0 'moti(p)' -3.531478917 ! chapuza (fake mineral)
-'moti2(min)' 0d0 4 1.0 'moti(p)' 1.0 'ti-2' -1.0 'h2o' -1.0 'moti2(p)' -2.875061263 ! chapuza (fake mineral)
-'moti2(min)(eq)' 0d0 4 1.0 'moti(p)' 1.0 'ti-2' -1.0 'h2o' -1.0 'moti2(p)' -2.875061263 ! chapuza (fake mineral)
+'moti(min)_fine' 0d0 4 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o(p)' -1.0 'moti(p)' -3.531478917 ! chapuza (fake mineral)
+'moti(min)_coarse' 0d0 4 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o(p)' -1.0 'moti(p)' -3.531478917 ! chapuza (fake mineral)
+'moti(min)(eq)' 0d0 4 1.0 'mo-' 1.0 'ti-2' -2.0 'h2o(p)' -1.0 'moti(p)' -3.531478917 ! chapuza (fake mineral)
+'moti2(min)_fine' 0d0 4 1.0 'moti(p)' 1.0 'ti-2' -1.0 'h2o(p)' -1.0 'moti2(p)' -2.875061263 ! chapuza (fake mineral)
+'moti2(min)_coarse' 0d0 4 1.0 'moti(p)' 1.0 'ti-2' -1.0 'h2o(p)' -1.0 'moti2(p)' -2.875061263 ! chapuza (fake mineral)
+'moti2(min)(eq)' 0d0 4 1.0 'moti(p)' 1.0 'ti-2' -1.0 'h2o(p)' -1.0 'moti2(p)' -2.875061263 ! chapuza (fake mineral)
 'muscovite' 140.710 4 -10.00 'h+'   1.00 'k+'   3.00 'al+3'   3.00 'sio2(aq)'  11.0217
 'na'  23.812 3  -1.00 'h+'  -0.25 'o2(g)'   1.00 'na+'  66.6559
 'na2co3'  41.860 3  -1.00 'h+'   1.00 'hco3-'   2.00 'na+'  11.1810
@@ -1970,11 +1972,16 @@
 'x-na' 2   1.00 'x-'   1.00 'na+' -20.0000  0.0
 'x-cd' 2   1.00 'x-'   1.00 'cd+2'   1.0000  1.0
 'null' 1   0.00 '0'   0.0000  0.0
-'delta_h'               ! optional (REMIX): standard enthalpy of reaction [J/mol] in the SAME direction as the log K of the reaction lines above (defined species on the left = dissociation / dissolution). LLNL -delta_H (kJ/mol) is in this direction for PHASES (minerals, gases) and in the opposite (formation) direction for SOLUTION_SPECIES. Deliberately absent: calcite_60(_kin) (log K already at 60 C), hcl(aq) and h2co3 (no enthalpy data): they keep their log K and REMIX prints a one-time notice.
+'delta_h'               ! optional (REMIX): standard enthalpy of reaction [J/mol] in the SAME direction as the log K of the reaction lines above (defined species on the left = dissociation / dissolution). LLNL -delta_H (kJ/mol) is in this direction for PHASES (minerals, gases) and in the opposite (formation) direction for SOLUTION_SPECIES. Deliberately absent: calcite_60(_kin) (log K already at 60 C): it keeps its log K and REMIX prints a one-time notice.
 'co2(aq)'         9702.7       ! co2(aq) + h2o = h+ + hco3- ; LLNL SOLUTION_SPECIES (formation) -9.7027 kJ/mol, sign reversed
 'co3-2'         -14698.4       ! co3-2 + h+ = hco3- ; LLNL SOLUTION_SPECIES (formation) +14.6984 kJ/mol, sign reversed
 'h2co3'         -6.3d3         ! h2co3 = h+ + hco3- (Aminov et al, 2019)
+'nahco3(aq)'     13774.1       ! nahco3(aq) = hco3- + na+ ; LLNL SOLUTION_SPECIES Na+ + HCO3- = NaHCO3 (formation) -13.7741 kJ/mol, sign reversed. Two-point Van't Hoff on the Hanford grid (-0.1541 at 25 C, 0.1098 at 60 C) gives +14.3 kJ/mol, consistent
 'calcite'       -25714.9       ! calcite + h+ = ca+2 + hco3- ; LLNL PHASES -25.7149 kJ/mol, same direction
 'calcite_kin'   -25714.9       ! same reaction as calcite
 'co2(g)'        -10585.5       ! co2(g) + h2o = h+ + hco3- ; LLNL PHASES -10.5855 kJ/mol, same direction
+'cach3coo+'      -1171.52      ! cach3coo+ + h+ = ca+2 + acetic~acid(aq) ; LLNL SOLUTION_SPECIES CaAcetate+ (formation) +1.17152 kJ/mol, sign reversed
+'oh-'           -55814.6       ! oh- + h+ = h2o ; LLNL SOLUTION_SPECIES H2O = OH- + H+ (dissociation) +55.8146 kJ/mol, sign reversed
+'acetic_acid(aq)' -2760.0      ! acetic acid(aq) = h+ + acetate ; two-point Van't Hoff from log K = -4.7572 (25 C) and -4.8080 (60 C): dpK/d(1/T) = -144.2 K => delta_H = -R ln10 * 144.2 = -2.76 kJ/mol (log K = -4.7946 at 50 C); LLNL gives no delta_H for HAcetate = Acetate- + H+
+'hcl(aq)'         1005.1       ! hcl(aq) = h+ + cl- ; the reaction line's log K = 6.7 is DELIBERATE (10x the Hanford/LLNL 0.67) so that HCl(aq) is fully dissociated at any T; this delta_H (two-point Van't Hoff from the Hanford grid, 0.6700 at 25 C and 0.6885 at 60 C: +1.005 kJ/mol, log K shift +0.014 at 50 C) only keeps the T-dependence consistent and avoids the no-temperature-data notice
 'null'               0.0

@@ -2,10 +2,11 @@
 !> It has to be called only once in each time step
 !> It is supposed to be called after the conservative transport has been solved
 !> For each target water it solves the kinetic system implicitly with Newton-Raphson
-!> (theta=1 backward Euler, lumped kinetic mixing ratio=1), falling back to explicit Euler
-!> for any cell whose implicit Newton solve does not converge. The interface performs a single
+!> (theta=1 backward Euler, lumped kinetic mixing ratio=1). The interface performs a single
 !> step from an initial state whose kinetic reaction rates are zero (rk_old=0), hence the fully
-!> implicit weighting; for the same reason the explicit fallback carries no kinetic reaction
+!> implicit weighting. If the implicit Newton solve of a target water does not converge the
+!> program stops with an error: there is no explicit fallback, because with zero previous-step
+!> rates it would skip the kinetic reactions of that target water
 !> It assumes that there are no equilibrium reactions
 !> It reads the concentrations after conservative transport in a file, and writes the concentrations
 !> and the end-of-step kinetic reaction rates after reactive mixing in a different file
@@ -27,12 +28,10 @@ subroutine interfaz_esp_arch(this,path,num_aq_comps,file_in,Delta_t,file_out)
     integer(kind=4) :: n_kin_tot !> total kinetic rate rows written per water
     logical :: CV_flag !> TRUE if Newton converges, FALSE otherwise
     real(kind=8), allocatable :: c_tilde(:,:) !> concentration aqueous species after solving conservative transport
-    real(kind=8), allocatable :: c_react(:) !> reaction contribution to aqueous species concentrations (explicit fallback)
     real(kind=8), allocatable :: c_new(:,:) !> concentration aqueous species after solving reactive mixing
     real(kind=8), allocatable :: rk_out(:,:) !> kinetic reaction rates per target water [n_kin_tot, num_target_waters]
 !> Pre-process
     allocate(c_tilde(num_aq_comps,this%num_target_waters),c_new(num_aq_comps,this%num_target_waters))
-    allocate(c_react(num_aq_comps))
     !> Determine reaction-rate sizes from the first target water (assumed uniform across targets).
     associate(tw0 => this%waters(this%tar_wat_indices(1)))
         n_aq_kin = tw0%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts + &
@@ -59,8 +58,7 @@ subroutine interfaz_esp_arch(this,path,num_aq_comps,file_in,Delta_t,file_out)
         !> Step 1: fully implicit reactive mixing (Newton-Raphson, theta=1 backward
         !> Euler, lumped ratio=1). For a kinetic-only system the variable-activity
         !> species are all primary, so c_hat = c_tilde directly (no speciation). If the
-        !> implicit Newton does not converge (stiff cell), fall back to the explicit (EE)
-        !> update for that cell so the run always completes.
+        !> implicit Newton does not converge (stiff cell), stop with an error.
         !> --------------------------------------------------------------------
         block
             real(kind=8), allocatable :: c_hat(:)  !< mixed primary species (c_tilde + non-aqueous primaries from current state)
@@ -73,22 +71,16 @@ subroutine interfaz_esp_arch(this,path,num_aq_comps,file_in,Delta_t,file_out)
             c_hat(1:num_aq_comps) = c_tilde(:,j)
             conc_p = c_hat !< initial guess for the implicit Newton solver
             call tw%Newton_EI_kin_anal_ideal_opt2(c_hat,1d0,Delta_t,theta,conc_p,niter,CV_flag)
-            if (CV_flag) then
-                c_new(:,j)=conc_p(1:num_aq_comps)
-            else
-                !> Explicit-Euler fallback for this stiff cell. With the zero previous-step rates of the
-                !> initial state it reduces to c_new = c_tilde (no kinetic reaction in this cell), so warn.
-                print *, "WARNING: target water ", tw_idx, ": implicit kinetic Newton solve did not converge; ", &
-                    "explicit fallback with zero previous-step rates (no kinetic reaction in this step)"
-                call tw%compute_react_term_EE_kin(Delta_t,1.0d0,c_react)
-                c_new(:,j)=c_tilde(:,j)+c_react
-                do i=1,num_aq_comps
-                    if (c_new(i,j)<0d0) c_new(i,j)=0d0
-                end do
-                conc_p(1:num_aq_comps)=c_new(:,j)
-                call tw%set_conc_prim_species(conc_p)
-                call tw%set_act_aq_species()
+            if (.not.CV_flag) then
+                !> No explicit-Euler fallback: with the zero previous-step rates of the initial state it
+                !> would reduce to c_new = c_tilde, i.e. skip the kinetic reactions of this target water.
+                print *, "Target water index: ", tw_idx
+                print *, "No convergence in the implicit kinetic solve of the reactive mixing iteration"
+                print *, "c_tilde(:,", j, ") = ", c_tilde(:,j)
+                print *, "Try reducing the time step or relaxing the convergence criteria."
+                error stop
             end if
+            c_new(:,j)=conc_p(1:num_aq_comps)
             deallocate(c_hat,conc_p)
         end block
         !> --------------------------------------------------------------------
@@ -127,5 +119,5 @@ subroutine interfaz_esp_arch(this,path,num_aq_comps,file_in,Delta_t,file_out)
         write(2,*) " (no kinetic reactions)"
     end if
     close(2)
-    deallocate(c_tilde,c_react,c_new,rk_out)
+    deallocate(c_tilde,c_new,rk_out)
 end subroutine

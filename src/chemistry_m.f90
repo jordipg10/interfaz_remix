@@ -1714,11 +1714,16 @@ module chemistry_m
         !> the full chemical system, computing transformation matrices for subset of minerals
                 if (this%waters(tar_wat_ind)%solid_chemistry%mineral_zone%num_minerals_kin<&
                     this%waters(tar_wat_ind)%solid_chemistry%reactive_zone%chem_syst%num_minerals_kin) then
-                    !> Partial mineral zone: compute U_SkT_prod for subset of kinetic minerals present in this zone
-                    call this%waters(tar_wat_ind)%solid_chemistry%reactive_zone%compute_U_SkT_prod(&
-                        this%waters(tar_wat_ind)%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+&
-                        this%waters(tar_wat_ind)%solid_chemistry%mineral_zone%ind_min_chem_syst(1:&
-                        this%waters(tar_wat_ind)%solid_chemistry%mineral_zone%num_minerals_kin))
+                    !> Partial mineral zone: the kinetic set of this water is every aqueous kinetic reaction
+                    !> (linear, then redox) followed by the kinetic minerals present in its mineral zone, the
+                    !> order of its rate vectors and of get_Sk_nc. The rows of chem_syst%Sk are ordered
+                    !> linear | redox | minerals, so the mineral rows are offset by the aqueous kinetic reactions.
+                    associate(cs => this%waters(tar_wat_ind)%solid_chemistry%reactive_zone%chem_syst, &
+                              mz => this%waters(tar_wat_ind)%solid_chemistry%mineral_zone)
+                        call this%waters(tar_wat_ind)%solid_chemistry%reactive_zone%compute_U_SkT_prod(&
+                            [(j,j=1,cs%num_lin_kin_reacts+cs%num_redox_kin_reacts), &
+                            cs%num_lin_kin_reacts+cs%num_redox_kin_reacts+mz%ind_min_chem_syst(1:mz%num_minerals_kin)])
+                    end associate
                 else
                     !> Full mineral zone: compute U_SkT_prod for all kinetic minerals in chemical system
                     call this%waters(tar_wat_ind)%solid_chemistry%reactive_zone%compute_U_SkT_prod()

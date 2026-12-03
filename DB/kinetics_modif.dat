@@ -1,23 +1,35 @@
 'kinetic data for mineral dissolution/precipitation in mol m-2 s-1'
-'gypsum_kin' 1 0 0.0 1d2 'Barton and Wilde, 1970'		! N_k, num_cat, E_a (J/mol), thr_supersat
+'gypsum_kin' 1 0 0.0 0.0 'Barton and Wilde, 1970'		! N_k, num_cat, E_a (J/mol), thr_supersat
         1d0 1.0 1.0						! k, theta, eta
-'anhydrite_kin' 1 0 0.0 1.0 'Barton and Wilde, 1970'
+'anhydrite_kin' 1 0 0.0 0.0 'Barton and Wilde, 1970'
         1d0 1.0 1.0
-'dolomite_kin' 1 0 0.0 1.0 'Inskeep and Bloom, 1986'
+'dolomite_kin' 1 0 0.0 0.0 'Inskeep and Bloom, 1986'
         1d-9 1.0 1.0
-'sylvite' 1 0 0.0 1.0 'Inskeep and Bloom, 1986'
+'sylvite' 1 0 0.0 0.0 'Inskeep and Bloom, 1986'
         1d0 1.0 1.0
-'halite' 1 0 0.0 1.0 'Inskeep and Bloom, 1986'
+'halite' 1 0 0.0 0.0 'Inskeep and Bloom, 1986'
         1d-9 1.0 1.0
-'calcite_kin' 1 0 0.0 1.0 'Inskeep and Bloom, 1986'
-        2d0 1.0 1.0
-'calcite2_kin' 1 0 0.0 1.0 'Inskeep and Bloom, 1986'
+'calcite2_kin' 1 0 0.0 0.0 'Inskeep and Bloom, 1986'
         1d0 1.0 1.0
-'moti(min)' 1 0 0.0 1.0 'inventado'
-        1.06d-2 1.0 1.0
-'moti2(min)' 1 0 0.0 1.0 'inventado'
-        4.81d-2 1.0 1.0
-'calcite_60_kin' 3 2 0d0 1d2 'Palandri & Kharaka (2004)'
+'moti(min)_coarse' 1 0 0.0 0.0 'artificial, units are m^3 s^(-0.07)'		! thr_supersat <= 0: no clamp (MoTi forms wherever Mo and Ti mix)
+        1.06183d-2 1.0 1.0
+'moti2(min)_coarse' 1 0 0.0 0.0 'artificial, units are m^3 s^(-0.07)'
+        4.81363d-2 1.0 1.0
+'moti(min)_fine' 1 0 0.0 0.0 'artificial, units are m^3 s^(-0.07)'		! thr_supersat <= 0: no clamp (MoTi forms wherever Mo and Ti mix)
+        1.79184d-2 1.0 1.0
+'moti2(min)_fine' 1 0 0.0 0.0 'artificial, units are m^3 s^(-0.07)'
+        8.12300d-2 1.0 1.0
+'calcite_kin' 3 2 0d0 0.0 'PHREEQC, 50ºC'
+	6.66845d-1 0.666667 1.0					! k, theta, eta
+	'h+' 1d0						! catalyst, p
+	'co2(aq)' 0d0
+	3.34801d-6 0.666667 1.0
+	'h+' 0d0
+	'co2(aq)' 0d0
+	1.26821d-3 0.666667 1.0
+	'h+' 0d0
+	'co2(aq)' 1d0
+'calcite_kin_PK' 3 2 0d0 0.0 'Palandri & Kharaka (2004), 50ºC'
 	9.22374d-1 1.0 3.0					! k, theta, eta
 	'h+' 1d0						! catalyst, p
 	'co2(aq)' 0d0

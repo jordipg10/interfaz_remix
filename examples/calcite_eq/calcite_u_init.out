@@ -23,14 +23,14 @@
       1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06
 
   Aqueous variable activity species concentrations of external waters (rows = species, cols = external waters):
-                  boundary                resident
+                    inflow                resident
           1.0000000000E-07        1.0000000000E-05
           1.0000000000E-09        1.0000000000E-03
           2.5294726949E-04        1.0000000000E-06
           5.3761087393E-05        7.0582981586E-01
 
   Aqueous component concentrations of external waters (rows = components, cols = external waters):
-                  boundary                resident
+                    inflow                resident
           5.3861087393E-05        7.0583981586E-01
          -5.3760087393E-05       -7.0482981586E-01
           2.5294726949E-04        1.0000000000E-06

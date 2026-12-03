@@ -8104,16 +8104,18 @@ end subroutine
         class(aqueous_chemistry_c) :: this
         real(kind=8), intent(in) :: rk_mean(:) !> mean kinetic reaction rates during a time step
         integer(kind=4) :: i
+        !> rk_mean is ordered as the kinetic reaction set (rows of get_Sk_nc and U_SkT_prod): linear | redox | minerals.
+        !> The aqueous rates (linear, then redox) are stored in the water, the mineral rates in its solid chemistry
         do i=1,this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts
             this%rxn_rate_kin_avg(i)=rk_mean(i)
         end do
-        do i=1,this%solid_chemistry%mineral_zone%num_minerals_kin
-            this%solid_chemistry%rxn_rate_kin_avg(i)=rk_mean(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+i)
-        end do
         do i=1,this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts
             this%rxn_rate_kin_avg(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+i)=&
-                rk_mean(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+&
-                this%solid_chemistry%mineral_zone%num_minerals_kin+i)
+                rk_mean(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+i)
+        end do
+        do i=1,this%solid_chemistry%mineral_zone%num_minerals_kin
+            this%solid_chemistry%rxn_rate_kin_avg(i)=rk_mean(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+&
+                this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts+i)
         end do
         !this%Rk_mean=this%Rk_mean*Delta_t
         !this%solid_chemistry%Rk_mean=this%solid_chemistry%Rk_mean*Delta_t
@@ -8129,16 +8131,17 @@ end subroutine
         class(aqueous_chemistry_c) :: this
         real(kind=8), intent(in) :: Rk(:) !> kinetic reaction amounts during a time step
         integer(kind=4) :: i
+        !> Rk is ordered as the kinetic reaction set (rows of get_Sk_nc, as get_rxn_amnt_kin returns it): linear | redox | minerals
         do i=1,this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts
             this%rxn_amnt_kin(i)=Rk(i)
         end do
-        do i=1,this%solid_chemistry%mineral_zone%num_minerals_kin
-            this%solid_chemistry%rxn_amnt_kin(i)=Rk(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+i)
-        end do
         do i=1,this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts
             this%rxn_amnt_kin(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+i)=&
-                Rk(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+&
-                this%solid_chemistry%mineral_zone%num_minerals_kin+i)
+                Rk(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+i)
+        end do
+        do i=1,this%solid_chemistry%mineral_zone%num_minerals_kin
+            this%solid_chemistry%rxn_amnt_kin(i)=Rk(this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+&
+                this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts+i)
         end do
         !this%Rk_mean=this%Rk_mean*Delta_t
         !this%solid_chemistry%Rk_mean=this%solid_chemistry%Rk_mean*Delta_t

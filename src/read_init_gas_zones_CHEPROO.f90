@@ -552,12 +552,12 @@ subroutine read_gas_zones_CHEPROO(this,unit,ngrz)
             !> Set up gas-only reactive zones
             !> ------------------------------------------------------------
             do i=1,ngrz
-                call this%reactive_zones(i)%set_chem_syst_react_zone(this%gas_zones(i)%reactive_zone%chem_syst)
-                    !> link to chemical system
-                call this%reactive_zones(i)%set_gas_phase(this%gas_zones(i)%reactive_zone%gas_phase)
-                    !> set gas phase (no surface/exchange)
-                !call this%gas_zones(i)%set_reactive_zone(this%reactive_zones(i))
-                    !> (commented - circular reference issue)
+                call this%reactive_zones(i)%copy_react_zone(this%gas_zones(i)%reactive_zone)
+                    !> full copy of the gas zone's reactive zone (chemical system, CV parameters, gas phase,
+                    !> speciation algebra dimensions, stoichiometric matrix), as in CASE 2
+                call this%gas_zones(i)%set_reactive_zone(this%reactive_zones(i))
+                    !> link gas zone to the persistent reactive zone: it pointed to the local react_zones
+                    !> array, which is deallocated on return (dangling pointer -> crash in read_tar_gas)
             end do
             
             !> ------------------------------------------------------------

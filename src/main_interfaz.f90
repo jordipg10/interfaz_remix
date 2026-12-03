@@ -4,10 +4,12 @@
 !> @details Reads chemistry/database paths and problem inputs from the user,
 !>          loads the chemical system, writes initial/external water type
 !>          component concentrations, and runs a single reactive mixing iteration
-!>          for the given time step. Kinetics in the equilibrium+kinetic
-!>          interfaces are integrated implicitly (theta=1 backward Euler, since the
-!>          initial state has zero kinetic rates) with an explicit-Euler fallback;
-!>          the kinetic-only interface uses explicit Euler.
+!>          for the given time step. The user can also choose to stop once the
+!>          water type concentrations are written, without running the reactive
+!>          mixing iteration. Kinetics, in both the equilibrium+kinetic and the
+!>          kinetic-only interfaces, are integrated implicitly (theta=1 backward
+!>          Euler, since the initial state has zero kinetic rates). If the implicit
+!>          solve of a target water does not converge the program stops with an error.
 program main_interfaz
     !> Import chemistry container type and the five reactive-mixing interface procedures:
     !>   - interfaz_esp_arch              : kinetic-only (no equilibrium reactions).
@@ -107,7 +109,7 @@ program main_interfaz
     !> Load the chemical system, water types and reactive zones from disk.
     !> num_tar is passed so that the target waters file can be validated against the mesh size.
     call read_chemistry_interface(my_chem,root_files_trimmed,path_pb_trimmed,path_DB_trimmed,num_tar)
-    !> Ask whether to stop after the water types (0) or to go on with a whole reactive mixing iteration (1).
+    !> Ask whether to stop after the water types initialisation (0) or to go on with a whole reactive mixing iteration (1).
     write(*,*) "Do you want to only compute the aqueous component concentrations of the initial and external &
         &water types (0) or perform a whole reactive mixing iteration (1)?"
     call read_clean_line(buf, ios)
@@ -149,14 +151,14 @@ program main_interfaz
     !> Trim trailing blanks from the water-types output filename.
     file_u_wat_types_trimmed = trim(file_u_wat_types)
     !> Query the first target water for its number of aqueous components.
-    !> This value is passed to the reactive-mixing interface so it can correctly
+    !> This value is passed to the reactive mixing interface so it can correctly
     !> read the u_tilde input file (one entry per aqueous component per target).
     num_aq_comps=get_num_aq_comps_tar_wat(my_chem)
     !> Echo the number of aqueous components for diagnostics.
     !print *, "Number of aqueous components: ", num_aq_comps
     !> Generate the water-types concentration file when requested, and always when only the water types are wanted.
     if (flag_wat_types == 0 .or. flag_react_mix == 0) then
-        !> we write concentrations of target waters (domain and external)
+        !> we write concentrations of target and external waters
         call my_chem%write_u_init(path_pb_trimmed,file_u_wat_types_trimmed)
         write(*,*) 'File ' // trim(file_u_wat_types_trimmed) // ' generated successfully.'
     else
@@ -233,7 +235,7 @@ program main_interfaz
     if (ios /= 0) then
         write(*,*) 'Error/EOF reading Delta_t. Run in an interactive terminal or redirect from fort.5'; call safe_stop(1)
     else if (Delta_t <= 0d0) then
-        !> Time step must be strictly positive.
+        !> Time step must be positive.
         error stop "The time step must be greater than zero"
     end if
     !> Select the reactive-mixing interface via procedure pointer based on the

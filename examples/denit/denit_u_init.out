@@ -69,7 +69,7 @@
       1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06    1.00000E-06
 
   Aqueous variable activity species concentrations of external waters (rows = species, cols = external waters):
-                   entrada                 dominio
+                   entrada               residente
           1.0000000000E-08        1.0000000000E-07
           1.0000000000E-03        1.0000000000E-16
           2.0000000000E-03        1.0000000000E-05
@@ -89,7 +89,7 @@
           8.3963640224E-06        8.3963640224E-07
 
   Aqueous component concentrations of external waters (rows = components, cols = external waters):
-                   entrada                 dominio
+                   entrada               residente
          -9.3863640249E-06       -9.7753460917E-07
           1.0000000000E-03        1.0000000000E-16
           2.0000000000E-03        1.0000000000E-05

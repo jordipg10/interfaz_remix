@@ -177,8 +177,10 @@ subroutine Newton_EI_kin_anal_ideal_opt2(this,c_hat,mix_ratio_r,Delta_t,theta,co
     log_abs_tol=this%solid_chemistry%reactive_zone%CV_params%log_abs_tol
     log_rel_tol=this%solid_chemistry%reactive_zone%CV_params%log_rel_tol
     eps_d=epsilon(1d0)
-    n_kin=this%solid_chemistry%mineral_zone%num_minerals_kin+&
-        this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts
+    !> rows filled by compute_rk_Jac_rk_anal (and columns of U_SkT_prod): linear | redox | minerals
+    n_kin=this%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts+&
+        this%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts+&
+        this%solid_chemistry%mineral_zone%num_minerals_kin
     SkT_new=this%solid_chemistry%reactive_zone%U_SkT_prod !> U = I for kinetic-only
     ind_vas=this%solid_chemistry%reactive_zone%ind_var_act_species(1:n_p)
     allocate(drk_dlogc(n_kin,this%solid_chemistry%reactive_zone%speciation_alg%num_species),drk_dlogc_zone(n_kin,n_p))

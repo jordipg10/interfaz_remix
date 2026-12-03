@@ -73,19 +73,19 @@ module CV_params_m
         !>   - Newton solvers: log₁₀||f||∞ - log₁₀ max(||u||, ε_mach) < log_rel_tol (residual relative to the totals)
         !>   - Picard / initialisation: 10**log_rel_tol is the threshold on the relative change of log₁₀(c) and on
         !>     the logarithmic (mass-action, phase-constraint) residuals
-        !> Default: -9 [-], i.e. 10⁻⁹ - ensures logarithmic concentration changes negligible
+        !> Default: -10 [-], i.e. 10⁻¹⁰ - ensures logarithmic concentration changes negligible
         !> Physical meaning: acceptable change in orders of magnitude for concentrations
         !> Important for trace species where absolute changes are tiny but relative changes significant
-        real(kind=8) :: log_rel_tol=-9 !< [-] log₁₀ of the relative tolerance (log-space residuals / concentration changes)
+        real(kind=8) :: log_rel_tol=-10 !< [-] log₁₀ of the relative tolerance (log-space residuals / concentration changes)
         
         !> \var rel_tol Relative tolerance for convergence
         !> Convergence criteria:
         !>   - Newton solvers: ||f||∞ < rel_tol·max(||u||, ε_mach), the residual relative to the component totals u = U·c
         !>   - Picard / initialisation / surface complexation: ||Δc/c||∞ < rel_tol, the relative solution update
         !>   - RKF45 kinetic integrator: relative local-error tolerance
-        !> Default: 1×10⁻⁹ [-]
+        !> Default: 1×10⁻¹⁰ [-]
         !> Physical meaning: fractional residual or fractional change of the solution vector between iterations
-        real(kind=8) :: rel_tol=1d-9 !< [-] relative tolerance for residuals / solution updates (dimensionless ratio)
+        real(kind=8) :: rel_tol=1d-10 !< [-] relative tolerance for residuals / solution updates (dimensionless ratio)
         
         !> \var eps Epsilon for incremental coefficients
         !> Used in finite difference approximations: df/dc ≈ [f(c+ε) - f(c)]/ε

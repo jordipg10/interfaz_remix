@@ -521,7 +521,7 @@ subroutine read_init_bd_wat_types_CHEPROO(this,unit)
         !> Read line looking for section header
         read(unit,*) label !> read label from current line
         
-        if (label=='INITIAL AND BOUNDARY WATER TYPES') then !> if section header found
+        if (label=='INITIAL AND EXTERNAL WATER TYPES') then !> if section header found
             !> ----------------------------------------------------------------
             !> Found section header - read detailed water type data
             !> ----------------------------------------------------------------

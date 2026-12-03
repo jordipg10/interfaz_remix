@@ -3,11 +3,11 @@
 !> It has to be called only once in each time step
 !> It is supposed to be called after the conservative transport has been solved
 !> For each target water it solves the coupled equilibrium+kinetic system implicitly
-!> (theta=1 backward Euler, lumped kinetic mixing ratio), falling back to explicit
-!> Euler for any cell whose implicit Newton solve does not converge. The interface performs
+!> (theta=1 backward Euler, lumped kinetic mixing ratio). The interface performs
 !> a single step from an initial state whose kinetic reaction rates are zero (rk_old=0), hence
-!> the fully implicit weighting; for the same reason the explicit fallback carries no kinetic
-!> reaction (it reduces to speciating the conservatively transported components)
+!> the fully implicit weighting. If the implicit Newton solve of a target water does not converge
+!> the program stops with an error: there is no explicit fallback, because with zero previous-step
+!> rates it would skip the kinetic reactions of that target water
 !> It reads the aqueous component concentrations after conservative transport in a file, and writes the component and variable-activity-species concentrations plus the end-of-step kinetic reaction rates after reactive mixing in a different file
 subroutine interfaz_comps_arch_eq_kin(this,path,num_aq_comps,file_in,Delta_t,file_out)
     use chemistry_m, only: chemistry_c
@@ -23,26 +23,22 @@ subroutine interfaz_comps_arch_eq_kin(this,path,num_aq_comps,file_in,Delta_t,fil
     integer(kind=4) :: i,j,k,tw_idx !> loop variables / shorthand for target water index
     integer(kind=4) :: niter !> number of iterations in Newton algorithm
     integer(kind=4) :: n_nc !> number of variable activity species (full system: aq + exchange + gas var-act)
-    integer(kind=4) :: n_p !> number of primary species per reactive zone
     integer(kind=4) :: n_aq_kin,n_min_kin,n_gas_kin !> per-water kinetic reaction counts
     integer(kind=4) :: n_kin_tot !> total kinetic rate rows written per water
     logical :: CV_flag !> TRUE if converges, FALSE otherwise
     real(kind=8), allocatable :: u_tilde(:,:) !> concentration components after solving conservative transport
-    real(kind=8), allocatable :: u_react(:) !> chemical reaction contribution to component concentrations
     real(kind=8), allocatable :: u_new(:,:) !> concentration components after solving reactive mixing
     real(kind=8), allocatable :: conc_nc(:,:) !> concentrations of variable activity species after solving reactive mixing
     real(kind=8), allocatable :: rk_out(:,:) !> kinetic reaction rates per target water [n_kin_tot, num_target_waters]
     character(len=256), allocatable :: react_names(:) !> names of kinetic reactions, in the same row order as rk_out
 !> Pre-process
     allocate(u_tilde(num_aq_comps,this%num_target_waters),u_new(num_aq_comps,this%num_target_waters))
-    allocate(u_react(num_aq_comps))
     !> Determine reaction counts from the first target water (assumed uniform across targets).
     associate(tw0 => this%waters(this%tar_wat_indices(1)))
         n_aq_kin = tw0%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts + &
                    tw0%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts
         n_min_kin= tw0%solid_chemistry%mineral_zone%num_minerals_kin
         n_gas_kin= tw0%solid_chemistry%reactive_zone%chem_syst%num_gas_kin_reacts
-        n_p      = tw0%solid_chemistry%reactive_zone%speciation_alg%num_prim_species
         n_nc     = tw0%solid_chemistry%reactive_zone%speciation_alg%num_var_act_species
     end associate
     allocate(conc_nc(n_nc,this%num_target_waters))
@@ -87,15 +83,12 @@ subroutine interfaz_comps_arch_eq_kin(this,path,num_aq_comps,file_in,Delta_t,fil
         !> Step 1: implicit reactive mixing. Speciate u_tilde to the mixed
         !> variable-activity species c_hat (so U*c_hat = u_tilde), then solve the
         !> coupled equilibrium+kinetic system (theta=1 backward Euler, lumped ratio=1). If the
-        !> implicit Newton does not converge (stiff cell, e.g. O2 driven to ~0), fall back to the
-        !> explicit (EE) update for that cell so the run always completes.
+        !> implicit Newton does not converge (stiff cell, e.g. O2 driven to ~0), stop with an error.
         !> --------------------------------------------------------------------
         block
             real(kind=8), allocatable :: c_hat(:) !< mixed variable-activity species (speciation of u_tilde)
             real(kind=8), parameter :: theta=1d0  !< reaction time weighting: fully implicit (no previous-step rates exist in a single-step call)
             logical :: CV_impl                    !< implicit-solve convergence flag
-            integer(kind=4) :: ic, nz_idx, nz_cnt !< species-equivalent-component clamp helpers (EE fallback)
-            real(kind=8) :: cval                  !< comp_mat_aq coefficient (EE fallback)
             allocate(c_hat(n_nc))
             call tw%compute_c_nc_from_u_Newton_ideal(tw%get_c1(),u_tilde(:,j),c_hat,niter,CV_flag)
             if (.not.CV_flag) then
@@ -103,8 +96,8 @@ subroutine interfaz_comps_arch_eq_kin(this,path,num_aq_comps,file_in,Delta_t,fil
                 print *, "No convergence speciating u_tilde before the reactive mixing iteration"
                 print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
                 print *, "This speciation does not depend on the time step. Check that the component rows of ", &
-                    trim(file_in), " follow the component definitions written in the water-types file (u_init), ", &
-                    "and that every species-equivalent component (single +1 coefficient) is strictly positive."
+                    trim(file_in), " follow the component definitions written in the water types file (u_init), ", &
+                    "and that every species-equivalent component (single +1 coefficient) is positive. If the problem persists, try reducing the time step or relaxing the convergence criteria."
                 error stop
             end if
             conc_nc(:,j)=c_hat !< initial guess for the implicit Newton solver
@@ -113,41 +106,17 @@ subroutine interfaz_comps_arch_eq_kin(this,path,num_aq_comps,file_in,Delta_t,fil
             !> single step from an initial state with zero kinetic rates (rk_old=0), so the only consistent
             !> weighting is fully implicit and u_hat = u_tilde.
             call tw%Newton_EI_eq_kin_anal_ideal_opt2(u_tilde(:,j),1d0,Delta_t,theta,conc_nc(:,j),niter,CV_impl)
-            if (CV_impl) then
-                u_new(:,j)=matmul(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq, &
-                    conc_nc(1:tw%solid_chemistry%reactive_zone%speciation_alg%num_aq_var_act_species,j))
-            else
-                !> Explicit-Euler fallback for this stiff cell (EE handles depletion by clamping). With the
-                !> zero previous-step rates of the initial state it reduces to speciating u_tilde (no kinetic
-                !> reaction in this cell), so warn.
-                print *, "WARNING: target water ", tw_idx, ": implicit eq+kin solve did not converge; ", &
-                    "explicit fallback with zero previous-step rates (no kinetic reaction in this step)"
-                call tw%compute_react_term_EE_eq_kin(Delta_t,1.0d0,u_react)
-                u_new(:,j)=u_tilde(:,j)+u_react
-                !> Clamp only species-equivalent components (row of comp_mat_aq is a single +1).
-                do ic=1,num_aq_comps
-                    nz_cnt=0; nz_idx=0
-                    do k=1,size(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq,2)
-                        cval=tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq(ic,k)
-                        if (cval/=0d0) then
-                            nz_cnt=nz_cnt+1; nz_idx=k
-                            if (nz_cnt>1) exit
-                        end if
-                    end do
-                    if (nz_cnt==1 .and. &
-                        tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq(ic,nz_idx)==1d0) then
-                        if (u_new(ic,j)<0d0) u_new(ic,j)=0d0
-                    end if
-                end do
-                call tw%compute_c_nc_from_u_Newton_ideal(c_hat(1:n_p),u_new(:,j),conc_nc(:,j),niter,CV_flag)
-                if (.not.CV_flag) then
-                    print *, "Target water index: ", tw_idx
-                    print *, "No convergence in EE-fallback speciation after reactive mixing"
-                    error stop
-                end if
-                u_new(:,j)=matmul(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq, &
-                    conc_nc(1:tw%solid_chemistry%reactive_zone%speciation_alg%num_aq_var_act_species,j))
+            if (.not.CV_impl) then
+                !> No explicit-Euler fallback: with the zero previous-step rates of the initial state it
+                !> would reduce to speciating u_tilde, i.e. skip the kinetic reactions of this target water.
+                print *, "Target water index: ", tw_idx
+                print *, "No convergence in the implicit equilibrium+kinetic solve of the reactive mixing iteration"
+                print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
+                print *, "Try reducing the time step or relaxing the convergence criteria."
+                error stop
             end if
+            u_new(:,j)=matmul(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq, &
+                conc_nc(1:tw%solid_chemistry%reactive_zone%speciation_alg%num_aq_var_act_species,j))
         end block
         !> --------------------------------------------------------------------
         !> Step 2: kinetic reaction rates evaluated at the end-of-step (converged)
@@ -186,7 +155,7 @@ subroutine interfaz_comps_arch_eq_kin(this,path,num_aq_comps,file_in,Delta_t,fil
         write(2,"(*(ES15.5))") (rk_out(i,j), j=1,this%num_target_waters)
     end do
     close(2)
-    deallocate(u_tilde,u_react,u_new,conc_nc,rk_out,react_names)
+    deallocate(u_tilde,u_new,conc_nc,rk_out,react_names)
 end subroutine
 
 !> This subroutine is the interface to solve a reactive mixing iteration for components
@@ -238,8 +207,8 @@ subroutine interfaz_comps_arch_eq(this,path,num_aq_comps,file_in,Delta_t,file_ou
             print *, "No convergence in speciation after reactive mixing iteration"
             print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
             print *, "This speciation does not depend on the time step. Check that the component rows of ", &
-                trim(file_in), " follow the component definitions written in the water-types file (u_init), ", &
-                "and that every species-equivalent component (single +1 coefficient) is strictly positive."
+                trim(file_in), " follow the component definitions written in the water types file (u_init), ", &
+                "and that every species-equivalent component (single +1 coefficient) is positive. If the problem persists, try reducing the time step or relaxing the convergence criteria."
             error stop
         end if
         end associate
@@ -269,11 +238,11 @@ end subroutine
 !> It has to be called only once in each time step
 !> It is supposed to be called after the conservative transport has been solved
 !> For each target water it solves the coupled equilibrium+kinetic system implicitly
-!> (theta=1 backward Euler, lumped kinetic mixing ratio), falling back to explicit
-!> Euler for any cell whose implicit Newton solve does not converge. The interface performs
+!> (theta=1 backward Euler, lumped kinetic mixing ratio). The interface performs
 !> a single step from an initial state whose kinetic reaction rates are zero (rk_old=0), hence
-!> the fully implicit weighting; for the same reason the explicit fallback carries no kinetic
-!> reaction (it reduces to speciating the conservatively transported components)
+!> the fully implicit weighting. If the implicit Newton solve of a target water does not converge
+!> the program stops with an error: there is no explicit fallback, because with zero previous-step
+!> rates it would skip the kinetic reactions of that target water
 !> It reads the aqueous component concentrations after conservative transport in a file, and writes the component and variable-activity-species concentrations plus the end-of-step kinetic reaction rates after reactive mixing in a different file
 !> In file_in, the rows are targets and columns are components (transposed w.r.t. interfaz_comps_arch_eq_kin)
 subroutine interfaz_comps_arch_eq_kin_T(this,path,num_aq_comps,file_in,Delta_t,file_out)
@@ -290,26 +259,22 @@ subroutine interfaz_comps_arch_eq_kin_T(this,path,num_aq_comps,file_in,Delta_t,f
     integer(kind=4) :: i,j,k,tw_idx !> loop variables / shorthand for target water index
     integer(kind=4) :: niter !> number of iterations in Newton algorithm
     integer(kind=4) :: n_nc !> number of variable activity species (full system: aq + exchange + gas var-act)
-    integer(kind=4) :: n_p !> number of primary species per reactive zone
     integer(kind=4) :: n_aq_kin,n_min_kin,n_gas_kin !> per-water kinetic reaction counts
     integer(kind=4) :: n_kin_tot !> total kinetic rate rows written per water
     logical :: CV_flag !> TRUE if converges, FALSE otherwise
     real(kind=8), allocatable :: u_tilde(:,:) !> concentration components after solving conservative transport
-    real(kind=8), allocatable :: u_react(:) !> chemical reaction contribution to component concentrations
     real(kind=8), allocatable :: u_new(:,:) !> concentration components after solving reactive mixing
     real(kind=8), allocatable :: conc_nc(:,:) !> concentrations of variable activity species after solving reactive mixing
     real(kind=8), allocatable :: rk_out(:,:) !> kinetic reaction rates per target water [n_kin_tot, num_target_waters]
     character(len=256), allocatable :: react_names(:) !> names of kinetic reactions, in the same row order as rk_out
 !> Pre-process
     allocate(u_tilde(num_aq_comps,this%num_target_waters),u_new(num_aq_comps,this%num_target_waters))
-    allocate(u_react(num_aq_comps))
     !> Determine reaction counts from the first target water (assumed uniform across targets).
     associate(tw0 => this%waters(this%tar_wat_indices(1)))
         n_aq_kin = tw0%solid_chemistry%reactive_zone%chem_syst%num_lin_kin_reacts + &
                    tw0%solid_chemistry%reactive_zone%chem_syst%num_redox_kin_reacts
         n_min_kin= tw0%solid_chemistry%mineral_zone%num_minerals_kin
         n_gas_kin= tw0%solid_chemistry%reactive_zone%chem_syst%num_gas_kin_reacts
-        n_p      = tw0%solid_chemistry%reactive_zone%speciation_alg%num_prim_species
         n_nc     = tw0%solid_chemistry%reactive_zone%speciation_alg%num_var_act_species
     end associate
     allocate(conc_nc(n_nc,this%num_target_waters))
@@ -355,15 +320,12 @@ subroutine interfaz_comps_arch_eq_kin_T(this,path,num_aq_comps,file_in,Delta_t,f
         !> Step 1: implicit reactive mixing. Speciate u_tilde to the mixed
         !> variable-activity species c_hat (so U*c_hat = u_tilde), then solve the
         !> coupled equilibrium+kinetic system (theta=1 backward Euler, lumped ratio=1). If the
-        !> implicit Newton does not converge (stiff cell, e.g. O2 driven to ~0), fall back to the
-        !> explicit (EE) update for that cell so the run always completes.
+        !> implicit Newton does not converge (stiff cell, e.g. O2 driven to ~0), stop with an error.
         !> --------------------------------------------------------------------
         block
             real(kind=8), allocatable :: c_hat(:) !< mixed variable-activity species (speciation of u_tilde)
             real(kind=8), parameter :: theta=1d0  !< reaction time weighting: fully implicit (no previous-step rates exist in a single-step call)
             logical :: CV_impl                    !< implicit-solve convergence flag
-            integer(kind=4) :: ic, nz_idx, nz_cnt !< species-equivalent-component clamp helpers (EE fallback)
-            real(kind=8) :: cval                  !< comp_mat_aq coefficient (EE fallback)
             allocate(c_hat(n_nc))
             call tw%compute_c_nc_from_u_Newton_ideal(tw%get_c1(),u_tilde(:,j),c_hat,niter,CV_flag)
             if (.not.CV_flag) then
@@ -371,8 +333,8 @@ subroutine interfaz_comps_arch_eq_kin_T(this,path,num_aq_comps,file_in,Delta_t,f
                 print *, "No convergence speciating u_tilde before the reactive mixing iteration"
                 print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
                 print *, "This speciation does not depend on the time step. Check that the component columns of ", &
-                    trim(file_in), " follow the component definitions written in the water-types file (u_init), ", &
-                    "and that every species-equivalent component (single +1 coefficient) is strictly positive."
+                    trim(file_in), " follow the component definitions written in the water types file (u_init), ", &
+                    "and that every species-equivalent component (single +1 coefficient) is positive. If the problem persists, try reducing the time step or relaxing the convergence criteria."
                 error stop
             end if
             conc_nc(:,j)=c_hat !< initial guess for the implicit Newton solver
@@ -381,41 +343,17 @@ subroutine interfaz_comps_arch_eq_kin_T(this,path,num_aq_comps,file_in,Delta_t,f
             !> single step from an initial state with zero kinetic rates (rk_old=0), so the only consistent
             !> weighting is fully implicit and u_hat = u_tilde.
             call tw%Newton_EI_eq_kin_anal_ideal_opt2(u_tilde(:,j),1d0,Delta_t,theta,conc_nc(:,j),niter,CV_impl)
-            if (CV_impl) then
-                u_new(:,j)=matmul(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq, &
-                    conc_nc(1:tw%solid_chemistry%reactive_zone%speciation_alg%num_aq_var_act_species,j))
-            else
-                !> Explicit-Euler fallback for this stiff cell (EE handles depletion by clamping). With the
-                !> zero previous-step rates of the initial state it reduces to speciating u_tilde (no kinetic
-                !> reaction in this cell), so warn.
-                print *, "WARNING: target water ", tw_idx, ": implicit eq+kin solve did not converge; ", &
-                    "explicit fallback with zero previous-step rates (no kinetic reaction in this step)"
-                call tw%compute_react_term_EE_eq_kin(Delta_t,1.0d0,u_react)
-                u_new(:,j)=u_tilde(:,j)+u_react
-                !> Clamp only species-equivalent components (row of comp_mat_aq is a single +1).
-                do ic=1,num_aq_comps
-                    nz_cnt=0; nz_idx=0
-                    do k=1,size(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq,2)
-                        cval=tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq(ic,k)
-                        if (cval/=0d0) then
-                            nz_cnt=nz_cnt+1; nz_idx=k
-                            if (nz_cnt>1) exit
-                        end if
-                    end do
-                    if (nz_cnt==1 .and. &
-                        tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq(ic,nz_idx)==1d0) then
-                        if (u_new(ic,j)<0d0) u_new(ic,j)=0d0
-                    end if
-                end do
-                call tw%compute_c_nc_from_u_Newton_ideal(c_hat(1:n_p),u_new(:,j),conc_nc(:,j),niter,CV_flag)
-                if (.not.CV_flag) then
-                    print *, "Target water index: ", tw_idx
-                    print *, "No convergence in EE-fallback speciation after reactive mixing"
-                    error stop
-                end if
-                u_new(:,j)=matmul(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq, &
-                    conc_nc(1:tw%solid_chemistry%reactive_zone%speciation_alg%num_aq_var_act_species,j))
+            if (.not.CV_impl) then
+                !> No explicit-Euler fallback: with the zero previous-step rates of the initial state it
+                !> would reduce to speciating u_tilde, i.e. skip the kinetic reactions of this target water.
+                print *, "Target water index: ", tw_idx
+                print *, "No convergence in the implicit equilibrium+kinetic solve of the reactive mixing iteration"
+                print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
+                print *, "Try reducing the time step or relaxing the convergence criteria."
+                error stop
             end if
+            u_new(:,j)=matmul(tw%solid_chemistry%reactive_zone%speciation_alg%comp_mat_aq, &
+                conc_nc(1:tw%solid_chemistry%reactive_zone%speciation_alg%num_aq_var_act_species,j))
         end block
         !> --------------------------------------------------------------------
         !> Step 2: kinetic reaction rates evaluated at the end-of-step (converged)
@@ -454,7 +392,7 @@ subroutine interfaz_comps_arch_eq_kin_T(this,path,num_aq_comps,file_in,Delta_t,f
         write(2,"(*(ES15.5))") (rk_out(i,j), j=1,this%num_target_waters)
     end do
     close(2)
-    deallocate(u_tilde,u_react,u_new,conc_nc,rk_out,react_names)
+    deallocate(u_tilde,u_new,conc_nc,rk_out,react_names)
 end subroutine
 
 !> This subroutine is the interface to solve a reactive mixing iteration for components
@@ -508,8 +446,8 @@ subroutine interfaz_comps_arch_eq_T(this,path,num_aq_comps,file_in,Delta_t,file_
             print *, "No convergence in speciation after reactive mixing iteration"
             print *, "u_tilde(:,", j, ") = ", u_tilde(:,j)
             print *, "This speciation does not depend on the time step. Check that the component columns of ", &
-                trim(file_in), " follow the component definitions written in the water-types file (u_init), ", &
-                "and that every species-equivalent component (single +1 coefficient) is strictly positive."
+                trim(file_in), " follow the component definitions written in the water types file (u_init), ", &
+                "and that every species-equivalent component (single +1 coefficient) is positive. If the problem persists, try reducing the time step or relaxing the convergence criteria."
             error stop
         end if
         end associate

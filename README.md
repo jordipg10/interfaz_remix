@@ -60,7 +60,7 @@ You can also launch it from VS Code with the `run` task defined in
 The VS Code tasks currently hard-code the path
 
 ```
-C:\Users\jordi\OneDrive\Documentos\fortran\mingw64\bin\gfortran.exe
+C:\Users\user2319\OneDrive\Documentos\fortran\mingw64\bin\gfortran.exe
 ```
 
 If your gfortran lives somewhere else (for example `C:\TDM-GCC-64\bin\` or
@@ -126,7 +126,8 @@ The `DB/` folder contains the chemical databases used by the program.
 ## Execution flow (summary)
 
 The driver in [src/main_interfaz.f90](src/main_interfaz.f90) runs **one**
-reactive-mixing iteration. The prompts (in order) are:
+reactive-mixing iteration, or only writes the water-types file if you choose
+that at step 6. The prompts (in order) are:
 
 1. Launch the executable (`./bin/interfaz_remix.exe`).
 2. Database path: directory containing the chemical database.
@@ -161,7 +162,8 @@ reactive-mixing iteration. The prompts (in order) are:
      columns are components, `0` if rows are components and columns are targets.
 11. Time step (`Δt > 0`).
 
-The program then runs one reactive-mixing iteration and exits. To drive
+Unless it stopped after step 7, the program then runs one reactive-mixing
+iteration and exits. To drive
 multiple time steps, invoke `interfaz_remix.exe` once per step from the
 outer transport loop (refreshing the input file between calls).
 
@@ -180,7 +182,7 @@ the chemical system, and on the orientation flag of step 10 when applicable:
   equilibrium and kinetic reactions. The `_T` variant is used when the input
   matrix is transposed (rows = targets).
 - `interfaz_comps_arch_eq_kin_mix` — selected when the concentrations are
-  **prior to mixing** (step 9 answered `1`). It reads the concentrations
+  **prior to mixing** (step 10 answered `1`). It reads the concentrations
   (rows = components, columns = waters) and a mixing-ratios file (row-major,
   rows = target waters, columns = waters), performs the conservative mixing
   internally, and then the reactive mixing (equilibrium, plus kinetics when

@@ -1,6 +1,6 @@
 'TITLE OF THE PROBLEM: Denitrification with 2 reactions + calcite'
 '-----------------------------------------------------------------------------'
-'INITIAL AND BOUNDARY WATER TYPES'
+'INITIAL AND EXTERNAL WATER TYPES'
 0						! activity coefficients model
 2   	   					! nº water types
 1     25.0					! iwtype initial, temp (C)

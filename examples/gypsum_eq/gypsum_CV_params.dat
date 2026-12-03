@@ -1,0 +1,10 @@
+'TITLE OF THE PROBLEM: Gypsum in equilibrium'
+'------------------------------------------------------------------------------------------------------------------------'
+'CONVERGENCE PARAMETERS'
+1d-13				! absolute tolerance
+-13				! log absolute tolerance
+1d-10				! relative tolerance
+-10				! log relative tolerance
+0d0				! Parameter for estimation of reaction rates
+'------------------------------------------------------------------------------------------------------------------------'
+'end'

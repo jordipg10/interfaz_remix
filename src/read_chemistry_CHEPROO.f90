@@ -62,7 +62,7 @@ subroutine read_chemistry_CHEPROO(this,root,path_pb,path_DB,unit_chem_syst_file,
         read(unit_loc_chem_file,*) label
         if (label=='end') then
             exit
-        else if (label=='INITIAL AND BOUNDARY WATER TYPES') then
+        else if (label=='INITIAL AND EXTERNAL WATER TYPES') then
             call this%read_init_bd_wat_types_CHEPROO(unit_loc_chem_file)
         else if (label=='INITIAL MINERAL ZONES') then
             call this%read_init_min_zones_CHEPROO(unit_loc_chem_file,nmrz)
